@@ -2,6 +2,7 @@
 #include "commands.h"
 #include "kernel.h"
 #include "vfs.h"
+#include "jobs.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -666,7 +667,24 @@ int Shell::execSequence(const char* line) {
 
 int Shell::execLine(const char* line) {
     if (!line) return 0;
-    return execSequence(line);
+    // Check for trailing '&' (not '&&') to spawn a real background FreeRTOS job!
+    String s(line);
+    s.trim();
+    if (s.length() >= 2 && s.endsWith("&") && !s.endsWith("&&")) {
+        s.remove(s.length() - 1);
+        s.trim();
+        if (s.length() == 0) return 0;
+        int jid = jobManager.spawn(s.c_str(), cwd_, user_);
+        if (jid > 0) {
+            io_->printf("[%d] started: %s\r\n", jid, s.c_str());
+            lastExit_ = 0;
+            return 0;
+        }
+        io_->writeLine("sh: cannot start background job (max 4 active)");
+        lastExit_ = 1;
+        return 1;
+    }
+    return execSequence(s.c_str());
 }
 
 int Shell::execScript(const char* absPath) {

@@ -1,5 +1,6 @@
 #include "vfs.h"
 #include "kernel.h"
+#include "hw.h"
 
 #include <LittleFS.h>
 #include <WiFi.h>
@@ -118,6 +119,10 @@ VfsEntryType VFS::stat(const char* absPath, size_t* outSize) {
         if (strncmp(name, "adc", 3) == 0 && isdigit((unsigned char)name[3])) {
             int pin = atoi(name + 3);
             if (isValidGpio(pin)) return VfsEntryType::DEVICE;
+        }
+        if (strncmp(name, "pwm", 3) == 0 && isdigit((unsigned char)name[3])) {
+            int pin = atoi(name + 3);
+            if (isOutputGpio(pin)) return VfsEntryType::DEVICE;
         }
         return VfsEntryType::NONE;
     }
@@ -300,6 +305,12 @@ int VFS::readDev(const char* absPath, uint8_t* buf, size_t maxLen) {
         int val = analogRead(pin);
         return snprintf((char*)buf, maxLen, "%d\n", val);
     }
+    if (strncmp(name, "pwm", 3) == 0 && isdigit((unsigned char)name[3])) {
+        int pin = atoi(name + 3);
+        if (!isOutputGpio(pin)) return -1;
+        int duty = hw::pwmGetDuty(pin);
+        return snprintf((char*)buf, maxLen, "%d\n", duty < 0 ? 0 : duty);
+    }
     return -1;
 }
 
@@ -320,6 +331,17 @@ bool VFS::writeDev(const char* absPath, const uint8_t* data, size_t len) {
         pinMode(pin, OUTPUT);
         digitalWrite(pin, v);
         return true;
+    }
+    if (strncmp(name, "pwm", 3) == 0 && isdigit((unsigned char)name[3])) {
+        int pin = atoi(name + 3);
+        if (!isOutputGpio(pin) || len == 0) return false;
+        char tmp[16];
+        size_t n = len < 15 ? len : 15;
+        memcpy(tmp, data, n); tmp[n] = '\0';
+        int duty = atoi(tmp);
+        if (duty <= 0) { hw::pwmStop(pin); return true; }
+        if (duty > 255) duty = 255;
+        return hw::pwmSet(pin, (uint8_t)duty, 5000);
     }
     return false;
 }
@@ -465,7 +487,7 @@ bool VFS::listDir(const char* absPath, std::function<void(const VfsEntry&)> cb) 
     }
 
     if (strcmp(absPath, "/dev") == 0) {
-        const char* entries[] = {"adc34", "adc35", "gpio2", "gpio4", "gpio5", "led", "null", "random", "zero"};
+        const char* entries[] = {"adc34", "adc35", "gpio2", "gpio4", "gpio5", "led", "null", "pwm2", "pwm4", "random", "zero"};
         for (const char* e : entries) {
             VfsEntry ve{};
             strncpy(ve.name, e, sizeof(ve.name) - 1);

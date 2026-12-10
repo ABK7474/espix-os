@@ -1,6 +1,9 @@
 #include "commands.h"
 #include "kernel.h"
 #include "vfs.h"
+#include "hw.h"
+#include "jobs.h"
+#include "tui.h"
 #include "editor.h"
 #include "ecc.h"
 #include "epkg.h"
@@ -652,7 +655,8 @@ static int cmd_sleep(Shell& sh, int argc, char* argv[]) {
     uint32_t ms = (uint32_t)(sec * 1000.0f);
     uint32_t elapsed = 0;
     while (elapsed < ms) {
-        uint32_t step = (ms - elapsed > 100) ? 100 : (ms - elapsed);
+        if (!sh.rawIo()->isConnected()) return 130;
+        uint32_t step = (ms - elapsed > 50) ? 50 : (ms - elapsed);
         if (sh.rawIo()->isInteractive()) {
             int c = sh.rawIo()->readByte(step);
             if (c == 0x03) { sh.io()->writeStr("^C\r\n"); return 130; }
@@ -954,11 +958,11 @@ static int cmd_nslookup(Shell& sh, int argc, char* argv[]) {
 
 static int cmd_gpio(Shell& sh, int argc, char* argv[]) {
     if (argc < 3) {
-        sh.io()->writeLine("usage: gpio read <pin> | gpio write <pin> <0|1> | gpio mode <pin> <in|out|pullup> | gpio adc <pin>");
+        sh.io()->writeLine("usage: gpio read <pin> | write <pin> <0|1> | mode <pin> <in|out|pullup> | adc <pin> | adc_mv <pin>");
         return 1;
     }
     int pin = atoi(argv[2]);
-    if (pin < 0 || pin > 39 || (pin >= 6 && pin <= 11)) {
+    if (!hw::isSafePin(pin)) {
         sh.io()->printf("gpio: invalid or flash-reserved pin %d\r\n", pin);
         return 1;
     }
@@ -967,7 +971,7 @@ static int cmd_gpio(Shell& sh, int argc, char* argv[]) {
         return 0;
     }
     if (strcmp(argv[1], "write") == 0 && argc >= 4) {
-        if (pin > 33) { sh.io()->writeLine("gpio: pins 34-39 are input-only"); return 1; }
+        if (!hw::isSafeOutputPin(pin)) { sh.io()->writeLine("gpio: pins 34-39 are input-only"); return 1; }
         int val = atoi(argv[3]) ? HIGH : LOW;
         pinMode(pin, OUTPUT);
         digitalWrite(pin, val);
@@ -985,8 +989,145 @@ static int cmd_gpio(Shell& sh, int argc, char* argv[]) {
         sh.io()->printf("%d\r\n", analogRead(pin));
         return 0;
     }
+    if (strcmp(argv[1], "adc_mv") == 0) {
+        sh.io()->printf("%d mV\r\n", hw::adcReadMv(pin));
+        return 0;
+    }
     sh.io()->writeLine("gpio: unknown subcommand");
     return 1;
+}
+
+static int cmd_pwm(Shell& sh, int argc, char* argv[]) {
+    if (argc < 3) {
+        sh.io()->writeLine("usage: pwm <pin> <duty 0..255> [freq_hz] | pwm stop <pin>");
+        return 1;
+    }
+    if (strcmp(argv[1], "stop") == 0) {
+        int pin = atoi(argv[2]);
+        if (hw::pwmStop(pin)) { sh.io()->printf("PWM stopped on GPIO%d\r\n", pin); return 0; }
+        sh.io()->printf("pwm: GPIO%d not active\r\n", pin);
+        return 1;
+    }
+    int pin = atoi(argv[1]);
+    int duty = atoi(argv[2]);
+    uint32_t freq = (argc >= 4) ? (uint32_t)atol(argv[3]) : 5000;
+    if (duty < 0) duty = 0; if (duty > 255) duty = 255;
+    if (hw::pwmSet(pin, (uint8_t)duty, freq)) {
+        sh.io()->printf("PWM GPIO%d: duty=%d/255 freq=%luHz\r\n", pin, duty, (unsigned long)freq);
+        return 0;
+    }
+    sh.io()->writeLine("pwm: failed (check pin/channels)");
+    return 1;
+}
+
+static int cmd_tone(Shell& sh, int argc, char* argv[]) {
+    if (argc < 3) { sh.io()->writeLine("usage: tone <pin> <freq_hz> [duration_ms]"); return 1; }
+    int pin = atoi(argv[1]);
+    uint32_t freq = (uint32_t)atol(argv[2]);
+    uint32_t ms = (argc >= 4) ? (uint32_t)atol(argv[3]) : 200;
+    return hw::tonePlay(pin, freq, ms) ? 0 : 1;
+}
+
+static int cmd_i2c(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) {
+        sh.io()->writeLine("usage: i2c init [sda] [scl] | scan | read <hex_addr> <hex_reg> [len] | write <hex_addr> <hex_reg> <hex_val>");
+        return 1;
+    }
+    if (strcmp(argv[1], "init") == 0) {
+        int sda = (argc > 2) ? atoi(argv[2]) : 21;
+        int scl = (argc > 3) ? atoi(argv[3]) : 22;
+        if (hw::i2cInit(sda, scl)) { sh.io()->printf("I2C initialized (SDA=%d, SCL=%d)\r\n", sda, scl); return 0; }
+        sh.io()->writeLine("i2c: init failed");
+        return 1;
+    }
+    if (strcmp(argv[1], "scan") == 0) {
+        if (!hw::i2cIsReady()) hw::i2cInit(21, 22);
+        int found = 0;
+        for (uint8_t addr = 1; addr < 127; addr++) {
+            Wire.beginTransmission(addr);
+            if (Wire.endTransmission() == 0) {
+                sh.io()->printf("  Found I2C device at 0x%02X\r\n", addr);
+                found++;
+            }
+        }
+        if (found == 0) sh.io()->writeLine("No I2C devices found.");
+        return 0;
+    }
+    if (strcmp(argv[1], "read") == 0 && argc >= 4) {
+        uint8_t addr = (uint8_t)strtol(argv[2], nullptr, 0);
+        uint8_t reg  = (uint8_t)strtol(argv[3], nullptr, 0);
+        size_t len   = (argc >= 5) ? (size_t)atoi(argv[4]) : 1;
+        if (len < 1) len = 1; if (len > 32) len = 32;
+        uint8_t buf[32];
+        int r = hw::i2cReadReg(addr, reg, buf, len);
+        if (r <= 0) { sh.io()->writeLine("i2c: read failed (NACK)"); return 1; }
+        for (int i = 0; i < r; i++) sh.io()->printf("0x%02X ", buf[i]);
+        sh.io()->writeStr("\r\n");
+        return 0;
+    }
+    if (strcmp(argv[1], "write") == 0 && argc >= 5) {
+        uint8_t addr = (uint8_t)strtol(argv[2], nullptr, 0);
+        uint8_t reg  = (uint8_t)strtol(argv[3], nullptr, 0);
+        uint8_t val  = (uint8_t)strtol(argv[4], nullptr, 0);
+        if (hw::i2cWriteReg(addr, reg, &val, 1)) {
+            sh.io()->printf("I2C 0x%02X[0x%02X] <- 0x%02X\r\n", addr, reg, val);
+            return 0;
+        }
+        sh.io()->writeLine("i2c: write failed");
+        return 1;
+    }
+    sh.io()->writeLine("i2c: invalid arguments");
+    return 1;
+}
+
+static int cmd_irq(Shell& sh, int argc, char* argv[]) {
+    if (argc < 3) {
+        sh.io()->writeLine("usage: irq attach <pin> <rising|falling|change> | detach <pin> | count <pin> | reset <pin>");
+        return 1;
+    }
+    int pin = atoi(argv[2]);
+    if (strcmp(argv[1], "attach") == 0) {
+        int m = 1;
+        if (argc >= 4) {
+            if (strcmp(argv[3], "falling") == 0) m = 2;
+            else if (strcmp(argv[3], "change") == 0) m = 3;
+        }
+        if (hw::irqAttach(pin, m)) { sh.io()->printf("IRAM IRQ attached on GPIO%d\r\n", pin); return 0; }
+        sh.io()->writeLine("irq: attach failed");
+        return 1;
+    }
+    if (strcmp(argv[1], "detach") == 0) { return hw::irqDetach(pin) ? 0 : 1; }
+    if (strcmp(argv[1], "count") == 0)  { sh.io()->printf("%lu\r\n", (unsigned long)hw::irqCount(pin)); return 0; }
+    if (strcmp(argv[1], "reset") == 0)  { hw::irqReset(pin); return 0; }
+    return 1;
+}
+
+static int cmd_jobs(Shell& sh, int, char*[]) {
+    BgJobInfo list[MAX_BG_JOBS];
+    int n = jobManager.list(list);
+    if (n == 0) { sh.io()->writeLine("No active background jobs."); return 0; }
+    sh.io()->writeLine("JOB  UPTIME  STKFREE  COMMAND");
+    for (int i = 0; i < n; i++) {
+        uint32_t sec = ((uint32_t)kernel.uptimeMs() - list[i].startMs) / 1000;
+        sh.io()->printf("[%d]  %5lus  %6luB  %s\r\n",
+                        list[i].id, (unsigned long)sec, (unsigned long)list[i].stackFree, list[i].cmd);
+    }
+    return 0;
+}
+
+static int cmd_kill(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: kill <job_id>"); return 1; }
+    int id = atoi(argv[1]);
+    if (jobManager.kill(id)) {
+        sh.io()->printf("Sent termination signal to job [%d]\r\n", id);
+        return 0;
+    }
+    sh.io()->printf("kill: job [%d] not found\r\n", id);
+    return 1;
+}
+
+static int cmd_dash(Shell& sh, int, char*[]) {
+    return runTuiDashboard(sh);
 }
 
 static int cmd_i2cscan(Shell& sh, int argc, char* argv[]) {
@@ -1067,6 +1208,7 @@ static const CommandSpec kCommands[] = {
     {"clear",    "Clear terminal screen",           cmd_clear},
     {"cp",       "Copy file",                       cmd_cp},
     {"curl",     "HTTP/HTTPS GET request",          cmd_curl},
+    {"dash",     "Full-screen ANSI TUI dashboard",  cmd_dash},
     {"date",     "Show system date/time",           cmd_date},
     {"df",       "Show filesystem disk usage",      cmd_df},
     {"dmesg",    "Show kernel log ring buffer",     cmd_dmesg},
@@ -1085,10 +1227,14 @@ static const CommandSpec kCommands[] = {
     {"hexdump",  "Hex dump of a file",              cmd_hexdump},
     {"history",  "Show command history",            cmd_history},
     {"hostname", "Get or set hostname",             cmd_hostname},
+    {"i2c",      "I2C bus init/scan/read/write",    cmd_i2c},
     {"i2cscan",  "Scan I2C bus for devices",        cmd_i2cscan},
     {"id",       "Show user/group IDs",             cmd_id},
     {"ifconfig", "Show network & E-SSH status",     cmd_ifconfig},
     {"ip",       "Alias for ifconfig",              cmd_ifconfig},
+    {"irq",      "Hardware IRAM interrupt manager", cmd_irq},
+    {"jobs",     "List active background jobs",     cmd_jobs},
+    {"kill",     "Stop a background job by ID",     cmd_kill},
     {"ls",       "List directory (-l)",             cmd_ls},
     {"mkdir",    "Create directory",                cmd_mkdir},
     {"mv",       "Move/rename file",                cmd_mv},
@@ -1099,6 +1245,7 @@ static const CommandSpec kCommands[] = {
     {"poweroff", "Enter ESP32 deep sleep",          cmd_poweroff},
     {"ps",       "List running FreeRTOS tasks",     cmd_ps},
     {"pwd",      "Print working directory",         cmd_pwd},
+    {"pwm",      "Hardware LEDC PWM control",       cmd_pwm},
     {"reboot",   "Reboot ESP32",                    cmd_reboot},
     {"rm",       "Remove file/dir (-r)",            cmd_rm},
     {"run",      "Run .epx binary or .c program",   cmd_run},
@@ -1106,8 +1253,10 @@ static const CommandSpec kCommands[] = {
     {"sleep",    "Sleep N seconds",                 cmd_sleep},
     {"sysinfo",  "Detailed hardware & RAM info",    cmd_sysinfo},
     {"tail",     "Last N lines of file/pipe",       cmd_tail},
+    {"tone",     "Play PWM buzzer tone on pin",     cmd_tone},
     {"top",      "Live task & RAM monitor",         cmd_top},
     {"touch",    "Create empty file",               cmd_touch},
+    {"tui",      "Alias for dash TUI dashboard",    cmd_dash},
     {"uname",    "System name & kernel info (-a)",  cmd_uname},
     {"unset",    "Delete environment variable",     cmd_unset},
     {"uptime",   "Show system uptime",              cmd_uptime},
