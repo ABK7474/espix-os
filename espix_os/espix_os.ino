@@ -3,6 +3,7 @@
 #include "vfs.h"
 #include "shell.h"
 #include "essh.h"
+#include "vnc.h"
 #include "cron.h"
 
 #include <WiFi.h>
@@ -61,10 +62,12 @@ void setup() {
 
     if (MDNS.begin(kernel.getHostname())) {
         MDNS.addService("essh", "tcp", ESSH_DEFAULT_PORT);
+        MDNS.addService("rfb", "tcp", VNC_DEFAULT_PORT);
         kernel.log("mdns", "Advertised %s.local", kernel.getHostname());
     }
 
     esshServer.start(ESSH_DEFAULT_PORT);
+    vncServer.start(VNC_DEFAULT_PORT);
 
     // Print brief boot summary to serial
     String dmesg = vfs.readFileString("/proc/dmesg");

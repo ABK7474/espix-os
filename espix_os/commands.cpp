@@ -5,6 +5,7 @@
 #include "jobs.h"
 #include "cron.h"
 #include "tui.h"
+#include "vnc.h"
 #include "editor.h"
 #include "ecc.h"
 #include "epkg.h"
@@ -1132,6 +1133,32 @@ static int cmd_dash(Shell& sh, int, char*[]) {
     return runTuiDashboard(sh);
 }
 
+static int cmd_vnc(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2 || strcmp(argv[1], "status") == 0) {
+        sh.io()->printf("VNC Desktop (RFB 3.3, 400x240 16-col): %s on TCP :%u | Client: %s\r\n",
+                        vncServer.isRunning() ? "RUNNING" : "STOPPED",
+                        vncServer.port(),
+                        vncServer.hasClient() ? "CONNECTED (48KB FB)" : "none (0B FB)");
+        return 0;
+    }
+    if (strcmp(argv[1], "start") == 0) {
+        uint16_t p = (argc >= 3) ? (uint16_t)atoi(argv[2]) : VNC_DEFAULT_PORT;
+        if (vncServer.start(p)) {
+            sh.io()->printf("VNC server started on TCP :%u\r\n", p);
+            return 0;
+        }
+        sh.io()->writeLine("vnc: failed to start");
+        return 1;
+    }
+    if (strcmp(argv[1], "stop") == 0) {
+        vncServer.stop();
+        sh.io()->writeLine("VNC server stopped.");
+        return 0;
+    }
+    sh.io()->writeLine("usage: vnc [status|start [port]|stop]");
+    return 1;
+}
+
 static int cmd_cron(Shell& sh, int argc, char* argv[]) {
     if (argc < 2 || strcmp(argv[1], "list") == 0) {
         sh.io()->printf("Cron scheduler: %s (%d/%d jobs)\r\n",
@@ -1502,6 +1529,7 @@ static const CommandSpec kCommands[] = {
     {"useradd",  "Create a new user (root only)",   cmd_useradd},
     {"userdel",  "Delete a user (root only)",       cmd_userdel},
     {"vi",       "Full-screen Gap-Buffer vi editor",cmd_vi},
+    {"vnc",      "Native RFB 3.3 VNC Desktop",      cmd_vnc},
     {"watch",    "Repeat command periodically",     cmd_watch},
     {"wc",       "Count lines/words/bytes (-l)",    cmd_wc},
     {"whoami",   "Print current user",              cmd_whoami},
