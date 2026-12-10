@@ -27,9 +27,9 @@
 \usepackage{listings}
 \usepackage{titlesec}
 \usepackage[hidelinks,
-  pdftitle={EspixOS 0.1.0 Tam Kullanım ve Öğretici Rehberi},
+  pdftitle={EspixOS 0.2.0 Tam Kullanım ve Öğretici Rehberi},
   pdfauthor={EspixOS Projesi},
-  pdfsubject={ESP32 için Linux-benzeri Hafif İşletim Sistemi ve E-SSH Rehberi}
+  pdfsubject={ESP32 için Linux-benzeri Hafif İşletim Sistemi, vi, ecc, epkg ve E-SSH Rehberi}
 ]{hyperref}
 
 % Color Palette
@@ -126,9 +126,9 @@
     \parbox{0.92\linewidth}{%
       \centering\vspace{1.0cm}
       {\color{TealLight}\large\bfseries ESP32 İÇİN ÖZELLEŞTİRİLMİŞ LİNUX-BENZERİ İŞLETİM SİSTEMİ}\\[0.5cm]
-      {\color{white}\fontsize{34}{40}\selectfont\bfseries EspixOS 0.1.0}\\[0.4cm]
+      {\color{white}\fontsize{34}{40}\selectfont\bfseries EspixOS 0.2.0}\\[0.4cm]
       {\color{TealLight}\Large Tam Kullanım ve Öğretici Rehberi}\\[0.6cm]
-      {\color{white}\small Sanal Dosya Sistemi (/proc, /dev, LittleFS) $\bullet$ 49 Linux/ESP32 Komutu $\bullet$ X25519 + AES-256-GCM E-SSH}
+      {\color{white}\small VFS (/proc, /dev, LittleFS) $\bullet$ 53 Komut $\bullet$ vi $\bullet$ ecc Mini-C VM $\bullet$ epkg $\bullet$ E-SSH v1}
       \vspace{1.0cm}
     }%
   }
@@ -154,11 +154,11 @@
   \vspace{1.2cm}
 
   \tipbox{Bu Rehber Kimler İçin?}{%
-    Bu kılavuz, ESP32 kartına az önce yüklediğimiz \textbf{EspixOS} işletim sisteminin mantığını sıfırdan kavraman, USB ve kablosuz şifreli \textbf{E-SSH} ile bağlanman, Linux komutlarını ve donanım pinlerini kullanman ve kendi komutlarını eklemen için adım adım hazırlanmıştır.%
+    Bu kılavuz, ESP32 kartında çalışan \textbf{EspixOS 0.2.0} işletim sisteminin mantığını sıfırdan kavraman; USB ve kablosuz şifreli \textbf{E-SSH} ile bağlanman, \textbf{vi} ile ESP32 içinde kod yazıp \textbf{ecc} ile derlemen, \textbf{epkg} ile paket kurman ve donanım pinlerini Linux mantığıyla yönetmen için adım adım hazırlanmıştır.%
   }
 
   \vfill
-  {\color{Muted}\small EspixOS v0.1.0 $\cdot$ Çift Çekirdek Xtensa ESP32 $\cdot$ 0.59 sn Açılış $\cdot$ 172 KB Boş RAM $\cdot$ 1.92 MB Kalıcı Flash}
+  {\color{Muted}\small EspixOS v0.2.0 $\cdot$ 87 KB OS Kodu $\cdot$ 0.6 sn Açılış $\cdot$ 170 KB Boş RAM $\cdot$ 1.92 MB Kalıcı Flash}
 \end{center}
 \newpage
 
@@ -185,9 +185,9 @@ Klasik Linux çekirdeği (Ubuntu, Debian, Raspberry Pi OS gibi) işlemcide \text
   +------------------------------v------------------------------------+
   |  ESPIXOS (ESP32 ICINDE CALISAN ISLETIM SISTEMI)                   |
   |  +------------------------+  +---------------------------------+  |
-  |  |  Kabuk (Shell)         |  |  E-SSH v1 Sunucusu (sshd)       |  |
-  |  |  49 komut, |, >, &&,   |<-|  Ayni anda 2 sifreli oturum,    |  |
-  |  |  Tab, gecmis, script   |  |  tek komut exec, SCP dosya akt. |  |
+  |  |  Kabuk + vi + ecc VM   |  |  E-SSH v1 (sshd) + epkg (HTTPS) |  |
+  |  |  53 komut, |, >, &&,   |<-|  2 sifreli oturum, exec, SCP,   |  |
+  |  |  Tab, /bin PATH, EPX1  |  |  GitHub paket deposu istemcisi  |  |
   |  +-----------+------------+  +---------------------------------+  |
   |              v                                                    |
   |  +-------------------------------------------------------------+  |
@@ -200,12 +200,13 @@ Klasik Linux çekirdeği (Ubuntu, Debian, Raspberry Pi OS gibi) işlemcide \text
   +-------------------------------------------------------------------+
 \end{lstlisting}
 
-\subsection{Kaynak Kullanımı ve Performans}
-Canlı ESP32 üzerinde ölçülen gerçek değerler:
+\subsection{Kaynak Kullanımı ve 1980'ler Tarzı Optimizasyon}
+Canlı ESP32 üzerinde temiz açılışta ölçülen gerçek değerler:
 \begin{itemize}
-  \item \textbf{Açılış süresi:} 0.59 saniyede dosya sistemi, Wi-Fi, mDNS, E-SSH sunucusu ve kabuk hazır olur.
-  \item \textbf{RAM kullanımı:} Wi-Fi + E-SSH sunucusu + kabuk aynı anda çalışırken bile \textbf{172 KB boş RAM} kalır.
-  \item \textbf{Flash depolama:} 4 MB Flash'ın 2 MB'ı işletim sistemine (sadece \%57'si dolu), \textbf{1.92 MB'ı senin kalıcı Linux dosya sistemine} ayrılmıştır.
+  \item \textbf{Açılış süresi:} 0.6 saniyede dosya sistemi, Wi-Fi, mDNS, E-SSH sunucusu ve kabuk hazır olur.
+  \item \textbf{Kendi OS kodumuzun tamamı 87 KB:} Çekirdek, VFS, kabuk, 53 komut, tam ekran \code{vi} (4.8 KB), Mini-C derleyici + VM \code{ecc} (13.5 KB), \code{epkg} (5.8 KB) ve E-SSH (7.1 KB) toplam \textbf{87 KB Flash} ve yalnızca \textbf{4.6 KB statik RAM} tutar. (Toplam 1.212 KB firmware'in geri kalanı Espressif Wi-Fi/TCP/TLS sürücüleridir.)
+  \item \textbf{Boş RAM:} Wi-Fi + E-SSH + kabuk çalışırken \textbf{\textasciitilde167--172 KB boş RAM} kalır. \code{vi}, \code{ecc} ve \code{epkg} çalışıp kapandığında belleklerini tamamen iade eder (\textbf{boşta 0 bayt RAM yükü}).
+  \item \textbf{Flash depolama:} 4 MB Flash'ın \textbf{1.92 MB'ı kalıcı LittleFS} dosya sistemine ayrılmıştır (\textasciitilde1.85 MB boş).
 \end{itemize}
 
 \subsection{Bilgisayarındaki Proje Dosyaları}
@@ -213,13 +214,17 @@ Canlı ESP32 üzerinde ölçülen gerçek değerler:
   \hline
   \rowcolor{TealLight} \normalfont\bfseries\color{Navy} Dosya / Dizin & \bfseries\color{Navy} Görevi \\
   \hline
-  /home/abk/espix-os/espix\_os/espix\_os.ino & Açılış (boot) akışı, seri konsol görevi ve servis başlatıcı \\
+  /home/abk/espix-os/espix\_os/espix\_os.ino & Açılış (boot) akışı, \code{/etc/init.rc} ve seri konsol görevi \\
   \rowcolor{RowAlt} .../espix\_os/kernel.h, kernel.cpp & Çekirdek, \code{dmesg}, \code{/etc/shadow} parola sistemi, Wi-Fi \\
   .../espix\_os/vfs.h, vfs.cpp & Sanal Dosya Sistemi (\code{/}, \code{/proc/*}, \code{/dev/*}) \\
-  \rowcolor{RowAlt} .../espix\_os/shell.h, shell.cpp & Etkileşimli kabuk, Tab tamamlama, geçmiş, pipe ve yönlendirme \\
-  .../espix\_os/commands.h, commands.cpp & 49 dahili Linux ve ESP32 donanım komutu \\
-  \rowcolor{RowAlt} .../espix\_os/essh.h, essh.cpp & X25519 + AES-256-GCM şifreli E-SSH sunucusu ve SCP \\
-  /home/abk/espix-os/client/espssh & Bilgisayarından bağlanmanı sağlayan Python istemcisi (\code{\textasciitilde/bin/espssh}) \\
+  \rowcolor{RowAlt} .../espix\_os/shell.h, shell.cpp & Etkileşimli kabuk, \code{/bin} Tab tamamlama, geçmiş, pipe/yönlendirme \\
+  .../espix\_os/commands.h, commands.cpp & 53 dahili Linux ve ESP32 donanım komutu, \code{\$PATH} çalıştırıcı \\
+  \rowcolor{RowAlt} .../espix\_os/editor.h, editor.cpp & Gap-Buffer tabanlı tam ekran \code{vi} metin düzenleyici (4.8 KB) \\
+  .../espix\_os/ecc.h, ecc.cpp & Tek geçişli Mini-C derleyici ve \code{EPX1} bytecode sanal makinesi \\
+  \rowcolor{RowAlt} .../espix\_os/epkg.h, epkg.cpp & JSON'suz ultra-hafif HTTPS paket yöneticisi \\
+  .../espix\_os/essh.h, essh.cpp & X25519 + AES-256-GCM şifreli E-SSH sunucusu ve SCP \\
+  \rowcolor{RowAlt} /home/abk/espix-os/packages/ & GitHub \code{epkg} paket deposu (\code{cube3d.c}, \code{matrix.c}, \code{blink.c}, \code{sysmon.sh}) \\
+  /home/abk/espix-os/client/espssh & PC istemcisi (\code{\textasciitilde/bin/espssh}) — E-SSH, SCP ve seri konsol \\
   \rowcolor{RowAlt} /home/abk/espix-os/Makefile & \code{make build}, \code{make flash}, \code{make monitor} kısayolları \\
   \hline
 \end{tabular}
@@ -230,7 +235,7 @@ Canlı ESP32 üzerinde ölçülen gerçek değerler:
 EspixOS'a \textbf{3 farklı yoldan} bağlanabilirsin. İlk kurulumda en kolayı USB seri konsoldan girip Wi-Fi'ı kaydetmektir; sonrasında USB kablosunu söküp ESP32'yi bir powerbank'e taksan bile kablosuz SSH ile bağlanabilirsin!
 
 \tipbox{Hızlı Test Etmek İstiyorsan}{%
-  Hemen denemek için terminalinde \code{espssh -{}-serial /dev/ttyUSB0} yaz ve \code{Enter}'a bas. \code{root@espix:/root\#} isteminde \code{help} yazarak komutları görebilir, çıkmak için \code{Ctrl+]} tuşlarına basabilirsin.%
+  Hemen denemek için terminalinde \code{espssh -{}-serial /dev/ttyUSB0} yaz ve gerekirse \code{Enter}'a bas. \code{root@espix:/root\#} isteminde \code{help} veya \code{cube3d} çalıştırabilir, seri konsoldan çıkmak için \textbf{\code{Enter}} ardından \textbf{\code{\textasciitilde.}} (tilda + nokta) veya \code{Ctrl+]} tuşlarını kullanabilirsin.%
 }
 
 \subsection{Yöntem A: USB Kablo ile Seri Konsoldan Bağlanma}
@@ -246,7 +251,7 @@ Eğer ekran boş görünürse bir kez \textbf{Enter} tuşuna bas (ESP32 daha ön
 root@espix:/root#
 \end{lstlisting}
 
-Artık ESP32'nin içindesin! Seri konsoldan çıkmak için klavyede \textbf{\code{Ctrl+]}} (Ctrl ve sağ köşeli parantez) tuşlarına bas.
+Artık ESP32'nin içindesin! Seri konsoldan çıkmak için yeni satırda (\textbf{Enter} sonrası) \textbf{\code{\textasciitilde.}} (tilda + nokta) yaz veya \textbf{\code{Ctrl+]}} tuşlarına bas. (Ağ üzerinden \code{espssh root@IP} ile girdiğinde ise doğrudan \code{exit} veya \code{Ctrl+D} ile çıkılır.)
 
 \subsection{Yöntem B: Kablosuz — ESP32'nin Kendi Wi-Fi Ağı (AP Modu)}
 ESP32'de henüz bir ev Wi-Fi'ı kayıtlı değilse (veya kayıtlı ağa bağlanamazsa), otomatik olarak kendi kablosuz erişim noktasını (Access Point) açar:
@@ -304,8 +309,9 @@ Linux'un en temel felsefesi \textbf{``her şey bir dosyadır''} prensibidir. Esp
 ESP32'nin elektrik bağlantısını kessen bile burada oluşturduğun dosyalar ve ayarlar silinmez:
 \begin{itemize}
   \item \code{/etc/} — Sistem yapılandırma dosyaları (\code{hostname}, \code{motd}, \code{init.rc}, \code{wifi.conf}, \code{shadow}, \code{host\_key}).
-  \item \code{/root/} — Root kullanıcısının ev dizini (açılışta otomatik gelen \code{/root/welcome.sh} burada bulunur).
-  \item \code{/home/}, \code{/bin/}, \code{/tmp/}, \code{/var/log/} — Standart Linux dizin yapısı.
+  \item \code{/root/} — Root kullanıcısının ev dizini (açılışta otomatik gelen \code{/root/welcome.sh} ve \code{/root/cube3d.c} burada bulunur).
+  \item \code{/bin/} — \code{ecc} ile derlediğin \code{EPX1} programlar ve \code{epkg} ile kurulan paketler buraya kaydedilir; kabuk buradaki dosyaları doğrudan adıyla çalıştırır (\code{\$PATH}) ve \code{Tab} ile tamamlar.
+  \item \code{/home/}, \code{/tmp/}, \code{/var/log/} — Standart Linux dizin yapısı.
 \end{itemize}
 
 \subsection{2. Sanal Sistem Bilgisi (\code{/proc})}
@@ -444,7 +450,63 @@ espssh --serial /dev/ttyUSB0
 \end{lstlisting}
 
 % ==================== SECTION 6 ====================
-\section{Eksiksiz Komut Referans Sözlüğü (49 Komut)}
+\section{Geliştirme Araçları: \code{vi}, \code{ecc} ve \code{epkg}}
+
+EspixOS 0.2.0 ile artık Arduino IDE'ye veya bilgisayardan yeniden flashlamaya gerek kalmadan doğrudan ESP32'nin içinde tam ekran kod yazabilir, bytecode ikiliye derleyebilir ve internetten paket kurabilirsin.
+
+\subsection{\code{vi} — Gap-Buffer Tam Ekran Metin Düzenleyici}
+\code{vi <dosya>} komutu satır başına dinamik bellek ayırmadan tek parça 12 KB'lık \emph{Gap Buffer} üzerinde çalışır ve kapandığında belleği tamamen serbest bırakır.
+
+\begin{tabular}{>{\bfseries\ttfamily\small}p{3.6cm}p{12.0cm}}
+  \hline
+  \rowcolor{TealLight} \normalfont\bfseries\color{Navy} Tuş / Komut & \bfseries\color{Navy} İşlevi \\
+  \hline
+  h / j / k / l & Normal modda sol / aşağı / yukarı / sağ (ok tuşları da her modda çalışır) \\
+  \rowcolor{RowAlt} i / a / o / O & Insert (yazma) moduna geç (imleçte, sonrasında, alt satırda, üst satırda) \\
+  Esc & Normal moda dön (hızlı \code{Esc:wq} doğrudan algılanır) \\
+  \rowcolor{RowAlt} x \quad / \quad dd & İmleçteki karakteri sil \quad / \quad bulunduğun tüm satırı sil \\
+  0 / \$ / gg / G & Satır başı / satır sonu / dosya başı / dosya sonu \\
+  \rowcolor{RowAlt} :w \ / \ :q \ / \ :wq \ / \ :q! & Kaydet / çık / kaydet ve çık / kaydetmeden zorla çık (\code{:<no>} satıra gider) \\
+  Ctrl+S & Herhangi bir modda hızlı kaydet \\
+  \hline
+\end{tabular}
+
+\subsection{\code{ecc} ve \code{run} — Tek Geçişli Mini-C Derleyici ve \code{EPX1} VM}
+\code{ecc}, C benzeri kaynak kodunu ağır bir AST ağacı kurmadan tek geçişte 1 baytlık \code{EPX1} bytecode komutlarına derler. Varsayılan olarak çıktıyı \code{/bin/<isim>} olarak kaydeder; sonrasında programı tıpkı bir Linux komutu gibi doğrudan adıyla çalıştırırsın:
+
+\begin{lstlisting}
+# 1. Hazir gelen 3D kupu derle ve calistir (120 bayt 1-bit framebuffer!)
+root@espix:/root# ecc /root/cube3d.c
+ecc: compiled /root/cube3d.c -> /bin/cube3d (1263 B: 1218B code, 33B str, 96 globals)
+root@espix:/root# cube3d          # q veya Ctrl+C ile aninda cikilir
+
+# 2. Kendi ozyinelemeli C programini yazip 88 bayta derle:
+root@espix:/root# vi /root/fib.c
+root@espix:/root# ecc /root/fib.c && fib
+
+# 3. /bin'e kurmadan tek seferlik derle-calistir:
+root@espix:/root# run /root/fib.c
+\end{lstlisting}
+
+\textbf{Desteklenen Dil Özellikleri:} \code{int} global/yerel değişkenler, 1B diziler (\code{int a[32];}), fonksiyonlar ve özyineleme, \code{if/else}, \code{while}, \code{for}, \code{break}, \code{continue}, \code{return}, bit işlemleri (\code{\& | \textasciicircum\ <{}< >{}>}), bileşik atamalar (\code{+= -= *= /=}). (Not: \code{i++} yerine \code{i += 1} kullanılır; yardımcı fonksiyonlar \code{main()}'den önce tanımlanır.)
+
+\textbf{Dahili Sistem Çağrıları (Syscalls):} \code{print(x)}, \code{prints("...")}, \code{println()}, \code{putc(c)}, \code{getc()}, \code{cls()}, \code{xy(col,row)}, \code{color(0..7)}, \code{sleep(ms)}, \code{millis()}, \code{rand()}, \code{abs(x)}, sabit noktalı \code{sin256(deg)} / \code{cos256(deg)}, \code{led(0|1)}, \code{gpio\_mode(p,m)}, \code{gpio\_write(p,v)}, \code{gpio\_read(p)}, \code{adc\_read(p)}, \code{heap\_free()}.
+
+\subsection{\code{epkg} — Ultra-Hafif HTTPS Paket Yöneticisi}
+\code{epkg}, JSON ayrıştırıcı kullanmadan düz metin depo indeksini (\code{packages/index.txt}) satır satır okur. \code{.c} paketlerini GitHub repondan HTTPS ile indirir, doğrudan ESP32 içinde \code{ecc} ile derleyip \code{/bin/} altına kurar:
+
+\begin{lstlisting}
+epkg update            # GitHub'dan guncel paket indeksini indir (/var/epkg.idx)
+epkg search            # Depodaki paketleri listele (cube3d, matrix, blink, sysmon)
+epkg install matrix    # Indir -> ESP32'de derle -> /bin/matrix olarak kur
+matrix                 # Dogrudan calistir! (q ile cik)
+epkg list              # /bin altindaki kurulu paketleri ve boyutlarini gor
+epkg remove matrix     # Paketi kaldir
+epkg repo [url]        # Paket deposu adresini gor veya degistir
+\end{lstlisting}
+
+% ==================== SECTION 7 ====================
+\section{Eksiksiz Komut Referans Sözlüğü (53 Komut)}
 
 \subsection{Dosya ve Dizin İşlemleri}
 \begin{longtable}{>{\bfseries\ttfamily\small}p{3.0cm}p{5.8cm}>{\ttfamily\small}p{6.6cm}}
@@ -467,7 +529,8 @@ espssh --serial /dev/ttyUSB0
   wc & Satır, kelime, bayt sayar (\code{-l} sadece satır) & wc -l /etc/init.rc \\
   \rowcolor{RowAlt} hexdump & Dosyanın hex ve ASCII dökümünü verir & hexdump /dev/random 32 \\
   df & Dosya sistemi disk doluluğunu gösterir & df \\
-  \rowcolor{RowAlt} edit & Dahili mini metin düzenleyiciyi açar & edit /root/test.sh \\
+  \rowcolor{RowAlt} vi & Gap-Buffer tam ekran \code{vi} metin düzenleyici & vi /root/app.c \\
+  edit & Basit satır tabanlı mini metin düzenleyici & edit /root/test.sh \\
   \hline
 \end{longtable}
 
@@ -492,9 +555,12 @@ espssh --serial /dev/ttyUSB0
   clear / history & Ekranı temizler / komut geçmişini listeler & history \\
   \rowcolor{RowAlt} env / export / unset & Ortam değişkenlerini listeler, ayarlar, siler & export X=42 \\
   sh & Flash üzerindeki kabuk betiğini çalıştırır & sh /root/welcome.sh \\
-  \rowcolor{RowAlt} help / exit & Komut listesini gösterir / oturumu kapatır & help \\
-  reboot & ESP32'yi yeniden başlatır & reboot \\
-  \rowcolor{RowAlt} poweroff & Derin uykuya geçer (opsiyonel uyanma saniyesi) & poweroff 60 \\
+  \rowcolor{RowAlt} ecc & Mini-C kodunu \code{EPX1} ikili dosyasına derler & ecc /root/cube3d.c \\
+  run & \code{.epx} ikiliyi veya \code{.c} kaynağını anında çalıştırır & run /root/test.c \\
+  \rowcolor{RowAlt} epkg & HTTPS paket yöneticisi (\code{update/search/install}) & epkg install matrix \\
+  help / exit & Komut listesini gösterir / oturumu kapatır & help \\
+  \rowcolor{RowAlt} reboot & ESP32'yi yeniden başlatır & reboot \\
+  poweroff & Derin uykuya geçer (opsiyonel uyanma saniyesi) & poweroff 60 \\
   \hline
 \end{longtable}
 
@@ -508,7 +574,7 @@ espssh --serial /dev/ttyUSB0
   \rowcolor{RowAlt} ifconfig / ip & IP, Wi-Fi modu, RSSI, E-SSH ve parmak izi & ifconfig \\
   ping & Gerçek ICMP ping paketleri gönderir & ping 8.8.8.8 4 \\
   \rowcolor{RowAlt} nslookup & Alan adını IP adresine çözer (DNS) & nslookup example.com \\
-  curl & HTTP GET isteği atar (\code{-o} ile dosyaya kaydeder) & curl http://example.com -o /tmp/a.html \\
+  curl & HTTP/HTTPS GET isteği atar (\code{-o} dosyaya yazar) & curl https://example.com -o /tmp/a \\
   \hline
 \end{longtable}
 
@@ -595,7 +661,7 @@ make flash
 \vfill
 \begin{center}
   {\color{Muted}\rule{0.6\linewidth}{0.4pt}}\\[4pt]
-  {\color{Muted}\small EspixOS 0.1.0 Kullanım Rehberi — \code{/home/abk/espix-os/}}
+  {\color{Muted}\small EspixOS 0.2.0 Kullanım Rehberi — \code{/home/abk/espix-os/}}
 \end{center}
 
 \end{document}
