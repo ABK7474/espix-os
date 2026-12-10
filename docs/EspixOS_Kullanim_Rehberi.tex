@@ -1,0 +1,601 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\renewcommand{\familydefault}{\sfdefault}
+
+% Turkish UTF-8 character mappings for pdflatex T1 encoding
+\DeclareUnicodeCharacter{011F}{\u{g}}
+\DeclareUnicodeCharacter{011E}{\u{G}}
+\DeclareUnicodeCharacter{0131}{\i}
+\DeclareUnicodeCharacter{0130}{\.{I}}
+\DeclareUnicodeCharacter{015F}{\c{s}}
+\DeclareUnicodeCharacter{015E}{\c{S}}
+\DeclareUnicodeCharacter{00E7}{\c{c}}
+\DeclareUnicodeCharacter{00C7}{\c{C}}
+\DeclareUnicodeCharacter{00F6}{\"o}
+\DeclareUnicodeCharacter{00D6}{\"O}
+\DeclareUnicodeCharacter{00FC}{\"u}
+\DeclareUnicodeCharacter{00DC}{\"U}
+
+\usepackage[top=1.9cm, bottom=1.9cm, left=1.9cm, right=1.9cm]{geometry}
+\usepackage{xcolor}
+\usepackage{colortbl}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{listings}
+\usepackage{titlesec}
+\usepackage[hidelinks,
+  pdftitle={EspixOS 0.1.0 Tam Kullanım ve Öğretici Rehberi},
+  pdfauthor={EspixOS Projesi},
+  pdfsubject={ESP32 için Linux-benzeri Hafif İşletim Sistemi ve E-SSH Rehberi}
+]{hyperref}
+
+% Color Palette
+\definecolor{Navy}{HTML}{0F2942}
+\definecolor{Teal}{HTML}{0D7377}
+\definecolor{TealLight}{HTML}{E8F6F6}
+\definecolor{Slate}{HTML}{334155}
+\definecolor{CodeBg}{HTML}{F4F6F9}
+\definecolor{CodeBorder}{HTML}{CBD5E1}
+\definecolor{WarnBg}{HTML}{FEF3C7}
+\definecolor{WarnBorder}{HTML}{D97706}
+\definecolor{RowAlt}{HTML}{F8FAFC}
+\definecolor{Muted}{HTML}{64748B}
+
+% Paragraph spacing
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\renewcommand{\arraystretch}{1.22}
+
+% Turkish section names
+\renewcommand{\contentsname}{İçindekiler}
+
+% Section styling
+\titleformat{\section}
+  {\Large\bfseries\color{Navy}}
+  {\colorbox{Teal}{\color{white}\ \thesection\ }\ }
+  {0.3em}
+  {}
+  [\vspace{2pt}{\color{Teal}\titlerule[1pt]}]
+
+\titleformat{\subsection}
+  {\large\bfseries\color{Teal}}
+  {\thesubsection\ }
+  {0.2em}
+  {}
+
+% Code / terminal listing style
+\lstset{
+  basicstyle=\ttfamily\small\color{Navy},
+  backgroundcolor=\color{CodeBg},
+  frame=single,
+  rulecolor=\color{CodeBorder},
+  frameround=tttt,
+  framesep=6pt,
+  xleftmargin=4pt,
+  xrightmargin=4pt,
+  breaklines=true,
+  breakatwhitespace=false,
+  showstringspaces=false,
+  columns=fullflexible,
+  keepspaces=true,
+  upquote=true,
+  literate=
+    {ğ}{{\u{g}}}1 {Ğ}{{\u{G}}}1
+    {ı}{{\i}}1    {İ}{{\.{I}}}1
+    {ş}{{\c{s}}}1 {Ş}{{\c{S}}}1
+    {ç}{{\c{c}}}1 {Ç}{{\c{C}}}1
+    {ö}{{\"o}}1   {Ö}{{\"O}}1
+    {ü}{{\"u}}1   {Ü}{{\"U}}1
+    {—}{{---}}1   {–}{{--}}1
+}
+
+% Inline code command
+\newcommand{\code}[1]{\colorbox{CodeBg}{\ttfamily\small\color{Navy}#1}}
+
+% Callout boxes
+\newcommand{\tipbox}[2]{%
+  \vspace{4pt}%
+  \noindent\fcolorbox{Teal}{TealLight}{%
+    \parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}{%
+      \textbf{\color{Teal}#1}\\[2pt]#2%
+    }%
+  }%
+  \vspace{6pt}%
+}
+
+\newcommand{\warnbox}[2]{%
+  \vspace{4pt}%
+  \noindent\fcolorbox{WarnBorder}{WarnBg}{%
+    \parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule\relax}{%
+      \textbf{\color{WarnBorder}#1}\\[2pt]#2%
+    }%
+  }%
+  \vspace{6pt}%
+}
+
+\begin{document}
+
+% ==================== COVER PAGE ====================
+\thispagestyle{empty}
+\begin{center}
+  \vspace*{1.2cm}
+  \colorbox{Navy}{%
+    \parbox{0.92\linewidth}{%
+      \centering\vspace{1.0cm}
+      {\color{TealLight}\large\bfseries ESP32 İÇİN ÖZELLEŞTİRİLMİŞ LİNUX-BENZERİ İŞLETİM SİSTEMİ}\\[0.5cm]
+      {\color{white}\fontsize{34}{40}\selectfont\bfseries EspixOS 0.1.0}\\[0.4cm]
+      {\color{TealLight}\Large Tam Kullanım ve Öğretici Rehberi}\\[0.6cm]
+      {\color{white}\small Sanal Dosya Sistemi (/proc, /dev, LittleFS) $\bullet$ 49 Linux/ESP32 Komutu $\bullet$ X25519 + AES-256-GCM E-SSH}
+      \vspace{1.0cm}
+    }%
+  }
+
+  \vspace{1.2cm}
+
+  {\large\bfseries\color{Navy} Hızlı Başlangıç Kimlik Kartı}\\[0.4cm]
+  \begin{tabular}{>{\bfseries\color{Navy}}p{5.2cm}p{9.4cm}}
+    \hline
+    \rowcolor{TealLight} Özellik & \textbf{\color{Navy}Varsayılan Değer} \\
+    \hline
+    Hedef Donanım & ESP32-D0WD-V3 (Çift Çekirdek 240 MHz, 4 MB Flash) \\
+    \rowcolor{RowAlt} USB Seri Konsol & \code{/dev/ttyUSB0} (115200 baud) \\
+    Varsayılan Wi-Fi Ağı (AP) & \code{EspixOS-AP} \quad (Parola: \code{espix1234}) \\
+    \rowcolor{RowAlt} Varsayılan AP IP Adresi & \code{192.168.4.1} \quad (mDNS: \code{espix.local}) \\
+    E-SSH Sunucu Portu & TCP \code{22} (X25519 + HKDF-SHA256 + AES-256-GCM) \\
+    \rowcolor{RowAlt} Varsayılan Kullanıcı / Parola & Kullanıcı: \code{root} \quad / \quad Parola: \code{espix} \\
+    PC İstemcisi & \code{espssh} (\code{\textasciitilde/bin/espssh} içine kurulu) \\
+    \rowcolor{RowAlt} Proje Kaynak Dizini & \code{/home/abk/espix-os/} \\
+    \hline
+  \end{tabular}
+
+  \vspace{1.2cm}
+
+  \tipbox{Bu Rehber Kimler İçin?}{%
+    Bu kılavuz, ESP32 kartına az önce yüklediğimiz \textbf{EspixOS} işletim sisteminin mantığını sıfırdan kavraman, USB ve kablosuz şifreli \textbf{E-SSH} ile bağlanman, Linux komutlarını ve donanım pinlerini kullanman ve kendi komutlarını eklemen için adım adım hazırlanmıştır.%
+  }
+
+  \vfill
+  {\color{Muted}\small EspixOS v0.1.0 $\cdot$ Çift Çekirdek Xtensa ESP32 $\cdot$ 0.59 sn Açılış $\cdot$ 172 KB Boş RAM $\cdot$ 1.92 MB Kalıcı Flash}
+\end{center}
+\newpage
+
+% ==================== TABLE OF CONTENTS ====================
+\tableofcontents
+\newpage
+
+% ==================== SECTION 1 ====================
+\section{EspixOS Nedir? (Büyük Resim)}
+
+Klasik Linux çekirdeği (Ubuntu, Debian, Raspberry Pi OS gibi) işlemcide \textbf{MMU (Bellek Yönetim Birimi)} ve en az 32--64 MB RAM ister. Elimizdeki \textbf{ESP32} ise yalnızca \textbf{520 KB SRAM}'e sahip, MMU'suz bir mikrodenetleyicidir.
+
+\textbf{EspixOS}, bu kısıtı aşmak için ESP32'nin yerleşik donanım ve çekirdek bileşenlerinin (FreeRTOS çoklu görev zamanlayıcısı, lwIP TCP/IP ağı, donanım hızlandırmalı mbedTLS kriptografi ve LittleFS flash dosya sistemi) üzerine inşa edilmiş \textbf{Linux mantığıyla çalışan ultra-hafif bir işletim sistemidir}.
+
+\subsection{Katmanlı Mimari}
+
+\begin{lstlisting}[columns=fixed,basicstyle=\ttfamily\footnotesize\color{Navy}]
+  +-------------------------------------------------------------------+
+  |  SENIN BILGISAYARIN                                               |
+  |   * espssh root@192.168.x.x   (Sifreli X25519 + AES-256-GCM)      |
+  |   * espssh --serial /dev/ttyUSB0  (USB Seri Konsol)               |
+  +------------------------------+------------------------------------+
+                                 | Wi-Fi (TCP Port 22) veya USB UART
+  +------------------------------v------------------------------------+
+  |  ESPIXOS (ESP32 ICINDE CALISAN ISLETIM SISTEMI)                   |
+  |  +------------------------+  +---------------------------------+  |
+  |  |  Kabuk (Shell)         |  |  E-SSH v1 Sunucusu (sshd)       |  |
+  |  |  49 komut, |, >, &&,   |<-|  Ayni anda 2 sifreli oturum,    |  |
+  |  |  Tab, gecmis, script   |  |  tek komut exec, SCP dosya akt. |  |
+  |  +-----------+------------+  +---------------------------------+  |
+  |              v                                                    |
+  |  +-------------------------------------------------------------+  |
+  |  |  Sanal Dosya Sistemi (VFS)                                  |  |
+  |  |  / (LittleFS 1.92MB) | /proc (RAM/CPU/Task) | /dev (GPIO)   |  |
+  |  +-------------------------------------------------------------+  |
+  |  +-------------------------------------------------------------+  |
+  |  |  Cekirdek (Kernel) + FreeRTOS + lwIP Wi-Fi + mbedTLS        |  |
+  |  +-------------------------------------------------------------+  |
+  +-------------------------------------------------------------------+
+\end{lstlisting}
+
+\subsection{Kaynak Kullanımı ve Performans}
+Canlı ESP32 üzerinde ölçülen gerçek değerler:
+\begin{itemize}
+  \item \textbf{Açılış süresi:} 0.59 saniyede dosya sistemi, Wi-Fi, mDNS, E-SSH sunucusu ve kabuk hazır olur.
+  \item \textbf{RAM kullanımı:} Wi-Fi + E-SSH sunucusu + kabuk aynı anda çalışırken bile \textbf{172 KB boş RAM} kalır.
+  \item \textbf{Flash depolama:} 4 MB Flash'ın 2 MB'ı işletim sistemine (sadece \%57'si dolu), \textbf{1.92 MB'ı senin kalıcı Linux dosya sistemine} ayrılmıştır.
+\end{itemize}
+
+\subsection{Bilgisayarındaki Proje Dosyaları}
+\begin{tabular}{>{\ttfamily\small}p{6.0cm}p{9.6cm}}
+  \hline
+  \rowcolor{TealLight} \normalfont\bfseries\color{Navy} Dosya / Dizin & \bfseries\color{Navy} Görevi \\
+  \hline
+  /home/abk/espix-os/espix\_os/espix\_os.ino & Açılış (boot) akışı, seri konsol görevi ve servis başlatıcı \\
+  \rowcolor{RowAlt} .../espix\_os/kernel.h, kernel.cpp & Çekirdek, \code{dmesg}, \code{/etc/shadow} parola sistemi, Wi-Fi \\
+  .../espix\_os/vfs.h, vfs.cpp & Sanal Dosya Sistemi (\code{/}, \code{/proc/*}, \code{/dev/*}) \\
+  \rowcolor{RowAlt} .../espix\_os/shell.h, shell.cpp & Etkileşimli kabuk, Tab tamamlama, geçmiş, pipe ve yönlendirme \\
+  .../espix\_os/commands.h, commands.cpp & 49 dahili Linux ve ESP32 donanım komutu \\
+  \rowcolor{RowAlt} .../espix\_os/essh.h, essh.cpp & X25519 + AES-256-GCM şifreli E-SSH sunucusu ve SCP \\
+  /home/abk/espix-os/client/espssh & Bilgisayarından bağlanmanı sağlayan Python istemcisi (\code{\textasciitilde/bin/espssh}) \\
+  \rowcolor{RowAlt} /home/abk/espix-os/Makefile & \code{make build}, \code{make flash}, \code{make monitor} kısayolları \\
+  \hline
+\end{tabular}
+
+% ==================== SECTION 2 ====================
+\section{İlk Bağlantı: Adım Adım Başlangıç}
+
+EspixOS'a \textbf{3 farklı yoldan} bağlanabilirsin. İlk kurulumda en kolayı USB seri konsoldan girip Wi-Fi'ı kaydetmektir; sonrasında USB kablosunu söküp ESP32'yi bir powerbank'e taksan bile kablosuz SSH ile bağlanabilirsin!
+
+\tipbox{Hızlı Test Etmek İstiyorsan}{%
+  Hemen denemek için terminalinde \code{espssh -{}-serial /dev/ttyUSB0} yaz ve \code{Enter}'a bas. \code{root@espix:/root\#} isteminde \code{help} yazarak komutları görebilir, çıkmak için \code{Ctrl+]} tuşlarına basabilirsin.%
+}
+
+\subsection{Yöntem A: USB Kablo ile Seri Konsoldan Bağlanma}
+ESP32 bilgisayarına USB ile bağlıyken terminalinde şunu çalıştır:
+
+\begin{lstlisting}
+espssh --serial /dev/ttyUSB0
+\end{lstlisting}
+
+Eğer ekran boş görünürse bir kez \textbf{Enter} tuşuna bas (ESP32 daha önce açıldığı için prompt seni bekliyor olabilir). Şu istemi göreceksin:
+
+\begin{lstlisting}
+root@espix:/root#
+\end{lstlisting}
+
+Artık ESP32'nin içindesin! Seri konsoldan çıkmak için klavyede \textbf{\code{Ctrl+]}} (Ctrl ve sağ köşeli parantez) tuşlarına bas.
+
+\subsection{Yöntem B: Kablosuz — ESP32'nin Kendi Wi-Fi Ağı (AP Modu)}
+ESP32'de henüz bir ev Wi-Fi'ı kayıtlı değilse (veya kayıtlı ağa bağlanamazsa), otomatik olarak kendi kablosuz erişim noktasını (Access Point) açar:
+\begin{enumerate}
+  \item Bilgisayarının veya telefonunun Wi-Fi ayarlarından \textbf{\code{EspixOS-AP}} ağına bağlan (Parola: \textbf{\code{espix1234}}).
+  \item Terminalde şu komutu çalıştır:
+\end{enumerate}
+
+\begin{lstlisting}
+espssh root@192.168.4.1
+\end{lstlisting}
+
+\begin{enumerate}
+  \setcounter{enumi}{2}
+  \item İlk bağlantıda güvenlik için cihazın SHA-256 parmak izi sorulacaktır: \code{yes} yazıp onayla.
+  \item Parola istendiğinde varsayılan parola olan \textbf{\code{espix}} yaz ve Enter'a bas.
+\end{enumerate}
+
+\subsection{Yöntem C: ESP32'yi Ev/Okul Wi-Fi Ağına Kalıcı Bağlama (Önerilen)}
+Hem internete bağlı kalmak hem de ESP32'ye aynı ağdan \code{espssh} ile ulaşmak için:
+
+\begin{enumerate}
+  \item USB seri konsoldan (\code{espssh -{}-serial /dev/ttyUSB0}) veya AP modundan EspixOS kabuğuna gir.
+  \item Çevredeki Wi-Fi ağlarını tara ve kendi ağına \code{-{}-save} parametresiyle bağlan:
+\end{enumerate}
+
+\begin{lstlisting}
+root@espix:/root# wifi scan
+root@espix:/root# wifi connect "EvWiFiAdin" "EvWiFiSifren" --save
+Connected! IP: 192.168.1.42
+Saved to /etc/wifi.conf
+\end{lstlisting}
+
+\begin{enumerate}
+  \setcounter{enumi}{2}
+  \item Artık ESP32 her açıldığında otomatik olarak bu Wi-Fi ağına bağlanır! Bilgisayarından şu iki komuttan biriyle şifreli SSH bağlantısı açabilirsin:
+\end{enumerate}
+
+\begin{lstlisting}
+espssh root@192.168.1.42
+# veya mDNS destekleyen aglarda dogrudan isimle:
+espssh root@espix.local
+\end{lstlisting}
+
+\warnbox{İlk Güvenlik Adımı: Parolanı Değiştir!}{%
+  Varsayılan root parolası \code{espix}'tir. Bağlandıktan sonra kabukta \code{passwd} yazarak kendi parolanı belirle. Parolan asla düz metin saklanmaz; rastgele 16 bayt tuz (salt) ile SHA-256 özetlenerek \code{/etc/shadow} içine yazılır.%
+}
+
+% ==================== SECTION 3 ====================
+\section{Linux Dosya Sistemi Mantığı (\code{/}, \code{/proc}, \code{/dev})}
+
+Linux'un en temel felsefesi \textbf{``her şey bir dosyadır''} prensibidir. EspixOS bu mantığı birebir uygular ve 3 dosya sistemini tek bir kök dizin (\code{/}) altında birleştirir:
+
+\subsection{1. Kalıcı Flash Dosya Sistemi (\code{/} — LittleFS)}
+ESP32'nin elektrik bağlantısını kessen bile burada oluşturduğun dosyalar ve ayarlar silinmez:
+\begin{itemize}
+  \item \code{/etc/} — Sistem yapılandırma dosyaları (\code{hostname}, \code{motd}, \code{init.rc}, \code{wifi.conf}, \code{shadow}, \code{host\_key}).
+  \item \code{/root/} — Root kullanıcısının ev dizini (açılışta otomatik gelen \code{/root/welcome.sh} burada bulunur).
+  \item \code{/home/}, \code{/bin/}, \code{/tmp/}, \code{/var/log/} — Standart Linux dizin yapısı.
+\end{itemize}
+
+\subsection{2. Sanal Sistem Bilgisi (\code{/proc})}
+Bu dizindeki dosyalar Flash'ta yer kaplamaz; \code{cat} ile okuduğun anda çekirdek tarafından canlı olarak üretilir:
+
+\begin{lstlisting}
+cat /proc/cpuinfo    # Islemci modeli, cekirdek sayisi, MHz, MAC adresi
+cat /proc/meminfo    # Toplam/bos/en dusuk RAM ve LittleFS flash kullanimi
+cat /proc/tasks      # Calisan tum FreeRTOS gorevleri (PID, durum, stack, CPU%)
+cat /proc/net        # Wi-Fi modu, IP, sinyal gucu (RSSI), aktif SSH sayisi
+cat /proc/uptime     # Acilistan beri gecen sure
+cat /proc/dmesg      # Cekirdek acilis ve olay gunlukleri
+cat /proc/version    # EspixOS, derleyici ve FreeRTOS surumu
+\end{lstlisting}
+
+\subsection{3. Sanal Donanım Aygıtları (\code{/dev})}
+ESP32'nin fiziksel pinlerini ve donanımını tıpkı Linux'taki aygıt dosyaları gibi okuyup yazabilirsin:
+
+\begin{lstlisting}
+echo 1 > /dev/led        # ESP32 uzerindeki dahili mavi LED'i (GPIO2) yak
+cat /dev/led             # LED durumunu oku (1 veya 0 doner)
+echo 0 > /dev/led        # LED'i sondur
+
+echo 1 > /dev/gpio4      # GPIO4 pinini OUTPUT yap ve HIGH (3.3V) ver
+cat /dev/gpio5           # GPIO5 pininin dijital durumunu (0/1) oku
+cat /dev/adc34           # GPIO34 analog (ADC) degerini (0..4095) oku
+
+hexdump /dev/random 32   # ESP32 donanimsal TRNG'den 32 bayt rastgele veri oku
+echo test > /dev/null    # Ciktiyi hicbir yere yazmadan cope at
+\end{lstlisting}
+
+\tipbox{Flash Pinlerine Dikkat!}{%
+  ESP32'de GPIO 6--11 pinleri dahili Flash çipine bağlıdır. EspixOS bu pinlere yanlışlıkla yazmanı engelleyerek kartın kilitlenmesini otomatik olarak önler. GPIO 34--39 pinleri ise yalnızca giriş (input/ADC) olarak kullanılabilir.%
+}
+
+% ==================== SECTION 4 ====================
+\section{Kabuk (Shell) Kullanımı, Kısayollar ve Betikler}
+
+EspixOS kabuğu, hem USB seri konsolda hem de şifreli E-SSH oturumlarında birebir aynı şekilde çalışır.
+
+\subsection{Klavye Kısayolları}
+\begin{tabular}{>{\bfseries\ttfamily\small}p{3.6cm}p{12.0cm}}
+  \hline
+  \rowcolor{TealLight} \normalfont\bfseries\color{Navy} Tuş & \bfseries\color{Navy} İşlevi \\
+  \hline
+  Tab & Komut adlarını ve dosya/dizin yollarını otomatik tamamlar \\
+  \rowcolor{RowAlt} Yukarı / Aşağı Ok & Daha önce çalıştırılan son 16 komut arasında gezinir \\
+  Sol / Sağ Ok & Satır içinde imleci hareket ettirip araya karakter ekler \\
+  \rowcolor{RowAlt} Ctrl+C & Yazılan satırı iptal eder veya çalışan \code{top}/\code{sleep}/\code{edit} komutunu durdurur \\
+  Ctrl+D & Satır boşsa oturumu kapatır (logout) \\
+  \rowcolor{RowAlt} Ctrl+L & Terminal ekranını temizler (\code{clear} gibi) \\
+  Ctrl+A / Ctrl+E & Satır başına / satır sonuna gider \\
+  \rowcolor{RowAlt} Ctrl+U & Satırın tamamını siler \\
+  \hline
+\end{tabular}
+
+\subsection{Borulama (\code{|}), Yönlendirme (\code{>}, \code{>>}) ve Zincirleme}
+Komutları birbirine bağlayarak çok güçlü tek satırlık işlemler yapabilirsin:
+
+\begin{lstlisting}
+# Pipe (|): Bir komutun ciktisini digerine girdi yap
+cat /proc/tasks | grep ssh        # Sadece SSH gorevlerini filtrele
+dmesg | tail -n 5                 # Son 5 cekirdek gunlugunu goster
+ls /etc | wc -l                   # /etc icinde kac dosya oldugunu say
+
+# Yonlendirme (> uzerine yazar, >> sonuna ekler)
+echo "Merhaba Espix" > /tmp/not.txt
+echo "Ikinci satir" >> /tmp/not.txt
+cat /tmp/not.txt
+
+# Zincirleme (; sirayla, && basariliysa, || hataliysa)
+mkdir /tmp/test && cd /tmp/test && pwd
+ping 8.8.8.8 1 && echo "Internet VAR" || echo "Internet YOK"
+
+# Ortam degiskenleri ve son cikis kodu ($?)
+export PROJE=espix
+echo "Calisan sistem: $PROJE (son kod: $?)"
+\end{lstlisting}
+
+\subsection{Mini Metin Düzenleyici (\code{edit}) ve Kabuk Betikleri (\code{sh})}
+ESP32'nin içinde doğrudan dosya oluşturup düzenlemek için \code{edit <dosya>} komutunu kullanabilirsin. Editör içindeyken yeni bir satıra şu nokta komutlarını yazabilirsin:
+\code{.p} (içeriği yazdır), \code{.w} (kaydet), \code{.wq} (kaydet ve çık), \code{.q} (çık), \code{.d} (son satırı sil), \code{.c} (tümünü temizle).
+
+\begin{lstlisting}
+root@espix:/root# edit /root/blink.sh
+> echo 1 > /dev/led
+> sleep 0.5
+> echo 0 > /dev/led
+> sleep 0.5
+> echo "LED yanip sondu!"
+> .wq
+Saved 77 bytes to /root/blink.sh
+
+root@espix:/root# sh /root/blink.sh
+# veya dogrudan yolu yazarak:
+root@espix:/root# /root/blink.sh
+\end{lstlisting}
+
+\tipbox{Açılışta Otomatik Çalıştırma (\code{/etc/init.rc})}{%
+  ESP32 her açıldığında \code{/etc/init.rc} dosyası otomatik olarak satır satır çalıştırılır. Örneğin açılışta belirli bir pini ayarlamak veya kendi betiğini başlatmak için \code{edit /etc/init.rc} ile bu dosyayı düzenleyebilirsin.%
+}
+
+% ==================== SECTION 5 ====================
+\section{E-SSH Protokolü ve \code{espssh} İstemcisi}
+
+Klasik OpenSSH/libssh kütüphaneleri ESP32'de 80--120 KB RAM tüketirken, EspixOS için yazdığımız \textbf{E-SSH v1} protokolü oturum başına yalnızca birkaç KB kripto belleği kullanır ve modern güvenlik standartlarını uygular:
+
+\begin{enumerate}
+  \item \textbf{Geçici X25519 Anahtar Değişimi:} Her bağlantıda yeni bir Curve25519 anahtar çifti üretilir; trafik kaydedilse bile sonradan çözülemez (Perfect Forward Secrecy).
+  \item \textbf{HKDF-SHA256 Anahtar Türetme:} İstemci ve sunucu yönleri için ayrı 256-bit anahtarlar, 96-bit nonce tabanları ve 24 baytlık kimlik doğrulama meydan okuması (\emph{challenge}) türetilir; cihaz parmak izi de anahtarlara bağlanır.
+  \item \textbf{AES-256-GCM Şifreleme:} ESP32'nin donanım AES motoruyla her çerçeve şifrelenir ve 16 bayt GCM etiketi + artan sıra numarasıyla değiştirilmeye/tekrar gönderime karşı korunur.
+  \item \textbf{Tuzlu HMAC-SHA256 Giriş:} Parolan hiçbir zaman ağdan açık geçmez; yalnızca o oturuma özel tek kullanımlık kriptografik kanıt gönderilir.
+\end{enumerate}
+
+\subsection{\code{espssh} Komut Örnekleri (Bilgisayarından)}
+
+\begin{lstlisting}
+# 1. Interaktif renkli SSH kabugu ac
+espssh root@192.168.4.1
+
+# 2. Giris yapmadan tek komut calistirip ciktiyi al
+espssh root@192.168.4.1 "uname -a && free -h"
+
+# 3. Parolayi sormadan otomasyon icin kullanma (-w ve -y)
+espssh -y -w espix root@192.168.4.1 "cat /proc/uptime"
+
+# 4. Sifreli dosya yukleme (Bilgisayar -> ESP32)
+espssh put ./sensor.sh root@192.168.4.1:/root/sensor.sh
+
+# 5. Sifreli dosya indirme (ESP32 -> Bilgisayar, /proc dahil!)
+espssh get root@192.168.4.1:/proc/meminfo ./esp_ram.txt
+espssh get root@192.168.4.1:/etc/init.rc ./yedek_init.rc
+
+# 6. USB seri konsoldan yerel baglanti
+espssh --serial /dev/ttyUSB0
+\end{lstlisting}
+
+% ==================== SECTION 6 ====================
+\section{Eksiksiz Komut Referans Sözlüğü (49 Komut)}
+
+\subsection{Dosya ve Dizin İşlemleri}
+\begin{longtable}{>{\bfseries\ttfamily\small}p{3.0cm}p{5.8cm}>{\ttfamily\small}p{6.6cm}}
+  \hline
+  \rowcolor{TealLight} \normalfont\bfseries\color{Navy} Komut & \bfseries\color{Navy} Açıklama & \normalfont\bfseries\color{Navy} Örnek \\
+  \hline
+  \endhead
+  ls & Dizin içeriğini listeler (\code{-l} detaylı) & ls -l /proc \\
+  \rowcolor{RowAlt} cd & Çalışma dizinini değiştirir & cd /etc \\
+  pwd & Bulunduğun tam yolu gösterir & pwd \\
+  \rowcolor{RowAlt} cat & Dosya veya pipe içeriğini yazdırır & cat /etc/hostname \\
+  echo & Ekrana veya dosyaya metin yazar (\code{-n}) & echo merhaba > /tmp/a \\
+  \rowcolor{RowAlt} touch & Boş dosya oluşturur & touch /tmp/yeni.txt \\
+  mkdir & Yeni dizin oluşturur & mkdir /home/projeler \\
+  \rowcolor{RowAlt} rm & Dosya veya dizin siler (\code{-r} özyinelemeli) & rm -r /tmp/eski \\
+  cp & Dosya kopyalar (\code{/proc}'tan da kopyalar) & cp /proc/net /tmp/net.txt \\
+  \rowcolor{RowAlt} mv & Dosya taşır veya yeniden adlandırır & mv a.txt b.txt \\
+  head / tail & İlk veya son N satırı gösterir (\code{-n N}) & dmesg | tail -n 8 \\
+  \rowcolor{RowAlt} grep & Metin arar (\code{-i} harf duyarsız, \code{-n} satır, \code{-v} tersi) & cat /proc/tasks | grep -i wifi \\
+  wc & Satır, kelime, bayt sayar (\code{-l} sadece satır) & wc -l /etc/init.rc \\
+  \rowcolor{RowAlt} hexdump & Dosyanın hex ve ASCII dökümünü verir & hexdump /dev/random 32 \\
+  df & Dosya sistemi disk doluluğunu gösterir & df \\
+  \rowcolor{RowAlt} edit & Dahili mini metin düzenleyiciyi açar & edit /root/test.sh \\
+  \hline
+\end{longtable}
+
+\subsection{Sistem, Süreç ve Güvenlik Komutları}
+\begin{longtable}{>{\bfseries\ttfamily\small}p{3.0cm}p{5.8cm}>{\ttfamily\small}p{6.6cm}}
+  \hline
+  \rowcolor{TealLight} \normalfont\bfseries\color{Navy} Komut & \bfseries\color{Navy} Açıklama & \normalfont\bfseries\color{Navy} Örnek \\
+  \hline
+  \endhead
+  uname & İşletim sistemi ve mimari bilgisi (\code{-a}) & uname -a \\
+  \rowcolor{RowAlt} uptime & Sistemin ne kadar süredir açık olduğu & uptime \\
+  free & RAM bellek kullanımı (\code{-h} KB cinsinden) & free -h \\
+  \rowcolor{RowAlt} ps & Çalışan tüm FreeRTOS görevlerini listeler & ps \\
+  top & Canlı yenilenen görev ve RAM izleyici (\code{q} çıkış) & top \\
+  \rowcolor{RowAlt} dmesg & Çekirdek açılış ve olay günlükleri & dmesg \\
+  sysinfo & Ayrıntılı CPU, Flash ve RAM raporu & sysinfo \\
+  \rowcolor{RowAlt} date / ntp & Saati gösterir / internetten saat eşitler & ntp pool.ntp.org 3 \\
+  hostname & Cihaz adını gösterir veya kalıcı değiştirir & hostname esp-lab \\
+  \rowcolor{RowAlt} whoami / id & Aktif kullanıcı, UID/GID ve ev dizini & id \\
+  passwd & Kullanıcının \code{/etc/shadow} parolasını değiştirir & passwd \\
+  \rowcolor{RowAlt} sleep & Belirtilen saniye bekler (Ctrl+C ile kesilir) & sleep 2.5 \\
+  clear / history & Ekranı temizler / komut geçmişini listeler & history \\
+  \rowcolor{RowAlt} env / export / unset & Ortam değişkenlerini listeler, ayarlar, siler & export X=42 \\
+  sh & Flash üzerindeki kabuk betiğini çalıştırır & sh /root/welcome.sh \\
+  \rowcolor{RowAlt} help / exit & Komut listesini gösterir / oturumu kapatır & help \\
+  reboot & ESP32'yi yeniden başlatır & reboot \\
+  \rowcolor{RowAlt} poweroff & Derin uykuya geçer (opsiyonel uyanma saniyesi) & poweroff 60 \\
+  \hline
+\end{longtable}
+
+\subsection{Ağ ve İnternet Komutları}
+\begin{longtable}{>{\bfseries\ttfamily\small}p{3.0cm}p{5.8cm}>{\ttfamily\small}p{6.6cm}}
+  \hline
+  \rowcolor{TealLight} \normalfont\bfseries\color{Navy} Komut & \bfseries\color{Navy} Açıklama & \normalfont\bfseries\color{Navy} Örnek \\
+  \hline
+  \endhead
+  wifi & Ağ tara, STA bağlan, AP aç, bağlantıyı kes & wifi connect "Ag" "Sifre" -{}-save \\
+  \rowcolor{RowAlt} ifconfig / ip & IP, Wi-Fi modu, RSSI, E-SSH ve parmak izi & ifconfig \\
+  ping & Gerçek ICMP ping paketleri gönderir & ping 8.8.8.8 4 \\
+  \rowcolor{RowAlt} nslookup & Alan adını IP adresine çözer (DNS) & nslookup example.com \\
+  curl & HTTP GET isteği atar (\code{-o} ile dosyaya kaydeder) & curl http://example.com -o /tmp/a.html \\
+  \hline
+\end{longtable}
+
+\subsection{ESP32 Donanım Komutları}
+\begin{longtable}{>{\bfseries\ttfamily\small}p{3.0cm}p{5.8cm}>{\ttfamily\small}p{6.6cm}}
+  \hline
+  \rowcolor{TealLight} \normalfont\bfseries\color{Navy} Komut & \bfseries\color{Navy} Açıklama & \normalfont\bfseries\color{Navy} Örnek \\
+  \hline
+  \endhead
+  gpio read & Dijital pin değerini (0/1) okur & gpio read 4 \\
+  \rowcolor{RowAlt} gpio write & Çıkış pinini HIGH (1) veya LOW (0) yapar & gpio write 2 1 \\
+  gpio mode & Pin modunu ayarlar (\code{in}/\code{out}/\code{pullup}) & gpio mode 4 pullup \\
+  \rowcolor{RowAlt} gpio adc & Analog giriş pinini (0--4095) okur & gpio adc 34 \\
+  i2cscan & I2C hattındaki sensör adreslerini tarar (SDA SCL) & i2cscan 21 22 \\
+  \hline
+\end{longtable}
+
+% ==================== SECTION 7 ====================
+\section{Pratik Uygulama Senaryoları}
+
+\subsection{Senaryo 1: Bilgisayarından Tek Komutla ESP32 LED Kontrolü}
+ESP32 ev ağına bağlandıktan sonra (örneğin \code{192.168.1.42}), oturum bile açmadan uzaktan donanım yönetebilirsin:
+\begin{lstlisting}
+espssh root@192.168.1.42 "echo 1 > /dev/led"
+espssh root@192.168.1.42 "echo 0 > /dev/led"
+\end{lstlisting}
+
+\subsection{Senaryo 2: Sensör Ölçümü Alıp Dosyayı Şifreli İndirme}
+\begin{lstlisting}
+# ESP32 icinde:
+echo "=== Olcum ===" > /tmp/rapor.txt
+ntp pool.ntp.org 3
+date >> /tmp/rapor.txt
+gpio adc 34 >> /tmp/rapor.txt
+cat /proc/meminfo | head -n 3 >> /tmp/rapor.txt
+
+# Bilgisayarindan sifreli olarak indir:
+espssh get root@192.168.1.42:/tmp/rapor.txt ./rapor.txt
+cat ./rapor.txt
+\end{lstlisting}
+
+\subsection{Senaryo 3: EspixOS'a Kendi Linux Komutunu Ekleme}
+EspixOS tamamen açık ve sade yazıldığı için yeni bir komut eklemek yalnızca 2 adımdır:
+\begin{enumerate}
+  \item \code{/home/abk/espix-os/espix\_os/commands.cpp} dosyasını aç, fonksiyonunu yaz:
+\begin{lstlisting}
+static int cmd_selam(Shell& sh, int argc, char* argv[]) {
+    const char* kim = (argc > 1) ? argv[1] : sh.user();
+    sh.io()->printf("Merhaba %s, EspixOS hazir!\r\n", kim);
+    return 0;
+}
+\end{lstlisting}
+  \item Aynı dosyadaki \code{kCommands[]} tablosuna satırını ekle:
+\begin{lstlisting}
+    {"selam", "Kisisel selamlama mesaji", cmd_selam},
+\end{lstlisting}
+  \item Derleyip ESP32'ye tek komutla yükle:
+\begin{lstlisting}
+cd /home/abk/espix-os
+make flash
+\end{lstlisting}
+\end{enumerate}
+
+% ==================== SECTION 8 ====================
+\section{Sorun Giderme ve Sık Sorulan Sorular}
+
+\begin{itemize}
+  \item \textbf{\code{/dev/ttyUSB0} açılırken ``Permission denied'' hatası alırsam:}\\
+    Kullanıcının \code{dialout} grubunda olması gerekir: \code{sudo usermod -aG dialout \$USER} komutunu çalıştırıp oturumu kapatıp aç.
+
+  \item \textbf{Ev Wi-Fi'ına yanlış şifre kaydettim, ESP32'ye ulaşamıyorum:}\\
+    Endişelenme! EspixOS açılışta kayıtlı Wi-Fi'a 10 saniye içinde bağlanamazsa otomatik olarak tekrar \textbf{\code{EspixOS-AP}} (\code{espix1234}, \code{192.168.4.1}) moduna düşer. Ayrıca USB seri konsoldan her zaman girip \code{rm /etc/wifi.conf} veya yeni \code{wifi connect ... -{}-save} yapabilirsin.
+
+  \item \textbf{``WARNING: HOST FINGERPRINT CHANGED'' uyarısı aldım:}\\
+    Flash'ı tamamen sildiysen ESP32 yeni bir \code{/etc/host\_key} üretir. Bilgisayarındaki \code{\textasciitilde/.espssh\_known\_hosts} dosyasından eski IP satırını silip tekrar bağlan.
+
+  \item \textbf{Root parolamı unuttum:}\\
+    USB seri konsoldan (\code{espssh -{}-serial /dev/ttyUSB0}) bağlan; seri konsol fiziksel erişim gerektirdiği için doğrudan root kabuğu açar. İçeriden \code{passwd} yazarak yeni parola belirleyebilirsin.
+
+  \item \textbf{Flash'taki tüm ayarları fabrika durumuna sıfırlamak istiyorum:}\\
+    Seri konsolda \code{rm /etc/wifi.conf /etc/shadow /etc/hostname} yazıp \code{reboot} etmen yeterli; çekirdek varsayılan dosyaları ilk açılıştaki gibi yeniden oluşturur.
+\end{itemize}
+
+\vfill
+\begin{center}
+  {\color{Muted}\rule{0.6\linewidth}{0.4pt}}\\[4pt]
+  {\color{Muted}\small EspixOS 0.1.0 Kullanım Rehberi — \code{/home/abk/espix-os/}}
+\end{center}
+
+\end{document}

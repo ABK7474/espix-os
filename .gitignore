@@ -1,0 +1,27 @@
+# Build outputs
+espix_os/build/
+*.bin
+*.elf
+*.map
+*.o
+*.d
+
+# Python caches
+__pycache__/
+*.py[cod]
+.venv/
+
+# LaTeX build artifacts
+docs/*.aux
+docs/*.log
+docs/*.out
+docs/*.toc
+docs/*.fls
+docs/*.fdb_latexmk
+docs/*.synctex.gz
+
+# Editor / OS junk
+.DS_Store
+*.swp
+*~
+.vscode/

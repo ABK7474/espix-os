@@ -1,0 +1,78 @@
+#include "espix_config.h"
+#include "kernel.h"
+#include "vfs.h"
+#include "shell.h"
+#include "essh.h"
+
+#include <WiFi.h>
+#include <ESPmDNS.h>
+#include <memory>
+
+// Serial UART console adapter (ttyS0)
+class SerialIO : public SessionIO {
+public:
+    bool isConnected() override { return true; }
+
+    int readByte(uint32_t timeoutMs) override {
+        uint32_t start = millis();
+        while (!Serial.available()) {
+            if ((millis() - start) >= timeoutMs) return -1;
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        return Serial.read();
+    }
+
+    size_t writeBytes(const uint8_t* data, size_t len) override {
+        return Serial.write(data, len);
+    }
+};
+
+static SerialIO serialIo;
+
+static void serialShellTask(void*) {
+    // Run /etc/init.rc on boot (Shell allocated on heap to keep task stack lean)
+    {
+        std::unique_ptr<Shell> initShell(new Shell(&serialIo, "init", "root"));
+        if (initShell && vfs.exists("/etc/init.rc")) {
+            initShell->execScript("/etc/init.rc");
+        }
+    }
+
+    while (true) {
+        std::unique_ptr<Shell> sh(new Shell(&serialIo, "ttyS0", "root"));
+        if (sh) {
+            sh->runInteractive(true);
+        }
+        serialIo.writeLine("Respawning ttyS0 shell...");
+        vTaskDelay(pdMS_TO_TICKS(300));
+    }
+}
+
+void setup() {
+    Serial.begin(ESPIX_SERIAL_BAUD);
+    delay(300);
+
+    Serial.println("\r\n[boot] Starting " ESPIX_NAME " " ESPIX_VERSION "...");
+
+    kernel.init();
+    kernel.connectSavedWifi();
+
+    if (MDNS.begin(kernel.getHostname())) {
+        MDNS.addService("essh", "tcp", ESSH_DEFAULT_PORT);
+        kernel.log("mdns", "Advertised %s.local", kernel.getHostname());
+    }
+
+    esshServer.start(ESSH_DEFAULT_PORT);
+
+    // Print brief boot summary to serial
+    String dmesg = vfs.readFileString("/proc/dmesg");
+    Serial.print(dmesg);
+    Serial.println();
+
+    xTaskCreatePinnedToCore(serialShellTask, "ttyS0", 8192, nullptr, 1, nullptr, 1);
+}
+
+void loop() {
+    // Idle monitor task (low power yield)
+    vTaskDelay(pdMS_TO_TICKS(1000));
+}

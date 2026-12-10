@@ -1,0 +1,1090 @@
+#include "commands.h"
+#include "kernel.h"
+#include "vfs.h"
+
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <Wire.h>
+#include <time.h>
+#include <lwip/inet.h>
+#include <lwip/netdb.h>
+#include <ping/ping_sock.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <esp_system.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static void printNormalizedNewlines(SessionIO* io, const String& s) {
+    // Convert bare \n to \r\n for clean terminal display when interactive
+    if (!io->isInteractive()) {
+        io->writeBytes((const uint8_t*)s.c_str(), s.length());
+        return;
+    }
+    const char* p = s.c_str();
+    const char* chunk = p;
+    while (*p) {
+        if (*p == '\n' && (p == s.c_str() || *(p - 1) != '\r')) {
+            if (p > chunk) io->writeBytes((const uint8_t*)chunk, (size_t)(p - chunk));
+            io->writeBytes((const uint8_t*)"\r\n", 2);
+            p++;
+            chunk = p;
+        } else {
+            p++;
+        }
+    }
+    if (p > chunk) io->writeBytes((const uint8_t*)chunk, (size_t)(p - chunk));
+}
+
+// ---------------- File & Directory Commands ----------------
+
+static int cmd_pwd(Shell& sh, int, char*[]) {
+    sh.io()->writeLine(sh.cwd());
+    return 0;
+}
+
+static int cmd_cd(Shell& sh, int argc, char* argv[]) {
+    const char* target = (argc > 1) ? argv[1] : sh.getEnv("HOME");
+    if (!target) target = "/";
+    char path[SHELL_MAX_PATH];
+    VFS::normalizePath(sh.cwd(), target, path, sizeof(path));
+    if (!vfs.isDir(path)) {
+        sh.io()->printf("cd: %s: No such directory\r\n", target);
+        return 1;
+    }
+    sh.setCwd(path);
+    return 0;
+}
+
+static int cmd_ls(Shell& sh, int argc, char* argv[]) {
+    bool longFmt = false;
+    const char* target = ".";
+    for (int i = 1; i < argc; i++) {
+        if (argv[i][0] == '-') {
+            if (strchr(argv[i], 'l')) longFmt = true;
+        } else {
+            target = argv[i];
+        }
+    }
+    char path[SHELL_MAX_PATH];
+    VFS::normalizePath(sh.cwd(), target, path, sizeof(path));
+
+    VfsEntryType t = vfs.stat(path);
+    if (t == VfsEntryType::NONE) {
+        sh.io()->printf("ls: cannot access '%s': No such file or directory\r\n", target);
+        return 1;
+    }
+    if (t != VfsEntryType::DIR) {
+        size_t sz = 0;
+        vfs.stat(path, &sz);
+        if (longFmt) sh.io()->printf("-rw-r--r-- %8u %s\r\n", (unsigned)sz, path);
+        else sh.io()->writeLine(path);
+        return 0;
+    }
+
+    int count = 0;
+    bool color = sh.io()->isInteractive();
+    vfs.listDir(path, [&](const VfsEntry& ve) {
+        if (longFmt) {
+            const char* mode = "-rw-r--r--";
+            const char* col = "";
+            const char* rst = color ? "\x1b[0m" : "";
+            if (ve.type == VfsEntryType::DIR) { mode = "drwxr-xr-x"; col = color ? "\x1b[1;34m" : ""; }
+            else if (ve.type == VfsEntryType::DEVICE) { mode = "crw-rw----"; col = color ? "\x1b[1;33m" : ""; }
+            else if (ve.type == VfsEntryType::VIRTUAL_FILE) { mode = "-r--r--r--"; col = color ? "\x1b[1;36m" : ""; }
+            sh.io()->printf("%s %8u %s%s%s\r\n", mode, (unsigned)ve.size, col, ve.name, rst);
+        } else {
+            const char* col = "";
+            const char* suf = "";
+            const char* rst = color ? "\x1b[0m" : "";
+            if (ve.type == VfsEntryType::DIR) { col = color ? "\x1b[1;34m" : ""; suf = "/"; }
+            else if (ve.type == VfsEntryType::DEVICE) { col = color ? "\x1b[1;33m" : ""; }
+            else if (ve.type == VfsEntryType::VIRTUAL_FILE) { col = color ? "\x1b[1;36m" : ""; }
+            sh.io()->printf("%s%s%s%s  ", col, ve.name, suf, rst);
+            if (++count % 6 == 0) sh.io()->writeStr("\r\n");
+        }
+    });
+    if (!longFmt && (count % 6 != 0)) sh.io()->writeStr("\r\n");
+    return 0;
+}
+
+static int cmd_cat(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) {
+        if (sh.hasStdin()) {
+            printNormalizedNewlines(sh.io(), sh.stdinBuf());
+            return 0;
+        }
+        sh.io()->writeLine("usage: cat <file> [...]");
+        return 1;
+    }
+    int rc = 0;
+    for (int i = 1; i < argc; i++) {
+        char path[SHELL_MAX_PATH];
+        VFS::normalizePath(sh.cwd(), argv[i], path, sizeof(path));
+        bool ok = false;
+        String s = vfs.readFileString(path, &ok);
+        if (!ok) {
+            sh.io()->printf("cat: %s: No such file\r\n", argv[i]);
+            rc = 1;
+        } else {
+            printNormalizedNewlines(sh.io(), s);
+        }
+    }
+    return rc;
+}
+
+static int cmd_echo(Shell& sh, int argc, char* argv[]) {
+    bool noNl = false;
+    int start = 1;
+    if (argc > 1 && strcmp(argv[1], "-n") == 0) {
+        noNl = true;
+        start = 2;
+    }
+    for (int i = start; i < argc; i++) {
+        if (i > start) sh.io()->writeStr(" ");
+        sh.io()->writeStr(argv[i]);
+    }
+    if (!noNl) {
+        sh.io()->writeStr(sh.io()->isInteractive() ? "\r\n" : "\n");
+    }
+    return 0;
+}
+
+static int cmd_touch(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: touch <file>"); return 1; }
+    char path[SHELL_MAX_PATH];
+    VFS::normalizePath(sh.cwd(), argv[1], path, sizeof(path));
+    if (!vfs.exists(path)) {
+        if (!vfs.writeFile(path, (const uint8_t*)"", 0, false)) {
+            sh.io()->printf("touch: cannot create '%s'\r\n", argv[1]);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int cmd_mkdir(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: mkdir <dir>"); return 1; }
+    char path[SHELL_MAX_PATH];
+    VFS::normalizePath(sh.cwd(), argv[1], path, sizeof(path));
+    if (!vfs.mkdir(path)) {
+        sh.io()->printf("mkdir: cannot create '%s'\r\n", argv[1]);
+        return 1;
+    }
+    return 0;
+}
+
+static int cmd_rm(Shell& sh, int argc, char* argv[]) {
+    bool rec = false;
+    int idx = 1;
+    if (argc > 1 && argv[1][0] == '-') {
+        if (strchr(argv[1], 'r') || strchr(argv[1], 'R')) rec = true;
+        idx = 2;
+    }
+    if (idx >= argc) { sh.io()->writeLine("usage: rm [-r] <path>"); return 1; }
+    int rc = 0;
+    for (int i = idx; i < argc; i++) {
+        char path[SHELL_MAX_PATH];
+        VFS::normalizePath(sh.cwd(), argv[i], path, sizeof(path));
+        if (!vfs.remove(path, rec)) {
+            sh.io()->printf("rm: cannot remove '%s'\r\n", argv[i]);
+            rc = 1;
+        }
+    }
+    return rc;
+}
+
+static int cmd_cp(Shell& sh, int argc, char* argv[]) {
+    if (argc < 3) { sh.io()->writeLine("usage: cp <src> <dst>"); return 1; }
+    char src[SHELL_MAX_PATH], dst[SHELL_MAX_PATH];
+    VFS::normalizePath(sh.cwd(), argv[1], src, sizeof(src));
+    VFS::normalizePath(sh.cwd(), argv[2], dst, sizeof(dst));
+    if (!vfs.copy(src, dst)) {
+        sh.io()->printf("cp: failed '%s' -> '%s'\r\n", argv[1], argv[2]);
+        return 1;
+    }
+    return 0;
+}
+
+static int cmd_mv(Shell& sh, int argc, char* argv[]) {
+    if (argc < 3) { sh.io()->writeLine("usage: mv <src> <dst>"); return 1; }
+    char src[SHELL_MAX_PATH], dst[SHELL_MAX_PATH];
+    VFS::normalizePath(sh.cwd(), argv[1], src, sizeof(src));
+    VFS::normalizePath(sh.cwd(), argv[2], dst, sizeof(dst));
+    if (!vfs.rename(src, dst)) {
+        sh.io()->printf("mv: failed '%s' -> '%s'\r\n", argv[1], argv[2]);
+        return 1;
+    }
+    return 0;
+}
+
+static int cmd_head_tail(Shell& sh, int argc, char* argv[], bool isTail) {
+    int nLines = 10;
+    const char* fileArg = nullptr;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-n") == 0 && i + 1 < argc) {
+            nLines = atoi(argv[++i]);
+        } else if (argv[i][0] == '-' && isdigit((unsigned char)argv[i][1])) {
+            nLines = atoi(argv[i] + 1);
+        } else {
+            fileArg = argv[i];
+        }
+    }
+    String text;
+    if (fileArg) {
+        char path[SHELL_MAX_PATH];
+        VFS::normalizePath(sh.cwd(), fileArg, path, sizeof(path));
+        bool ok = false;
+        text = vfs.readFileString(path, &ok);
+        if (!ok) { sh.io()->printf("%s: cannot open '%s'\r\n", isTail ? "tail" : "head", fileArg); return 1; }
+    } else if (sh.hasStdin()) {
+        text = sh.stdinBuf();
+    } else {
+        sh.io()->printf("usage: %s [-n N] <file>\r\n", isTail ? "tail" : "head");
+        return 1;
+    }
+
+    // Count lines
+    int total = 0;
+    for (size_t i = 0; i < text.length(); i++) if (text[i] == '\n') total++;
+    if (text.length() > 0 && text[text.length() - 1] != '\n') total++;
+
+    int skip = isTail ? max(0, total - nLines) : 0;
+    int limit = isTail ? total : nLines;
+    int cur = 0, pos = 0;
+    while (pos < (int)text.length()) {
+        int nl = text.indexOf('\n', pos);
+        String line = (nl < 0) ? text.substring(pos) : text.substring(pos, nl);
+        line.replace("\r", "");
+        if (cur >= skip && cur < limit) {
+            sh.io()->writeStr(line.c_str());
+            sh.io()->writeStr(sh.io()->isInteractive() ? "\r\n" : "\n");
+        }
+        cur++;
+        if (nl < 0) break;
+        pos = nl + 1;
+    }
+    return 0;
+}
+
+static int cmd_head(Shell& sh, int argc, char* argv[]) { return cmd_head_tail(sh, argc, argv, false); }
+static int cmd_tail(Shell& sh, int argc, char* argv[]) { return cmd_head_tail(sh, argc, argv, true); }
+
+static int cmd_grep(Shell& sh, int argc, char* argv[]) {
+    bool ignoreCase = false, showNum = false, invert = false;
+    const char* pattern = nullptr;
+    const char* fileArg = nullptr;
+    for (int i = 1; i < argc; i++) {
+        if (argv[i][0] == '-') {
+            if (strchr(argv[i], 'i')) ignoreCase = true;
+            if (strchr(argv[i], 'n')) showNum = true;
+            if (strchr(argv[i], 'v')) invert = true;
+        } else if (!pattern) {
+            pattern = argv[i];
+        } else {
+            fileArg = argv[i];
+        }
+    }
+    if (!pattern) { sh.io()->writeLine("usage: grep [-inv] <pattern> [file]"); return 1; }
+
+    String text;
+    if (fileArg) {
+        char path[SHELL_MAX_PATH];
+        VFS::normalizePath(sh.cwd(), fileArg, path, sizeof(path));
+        bool ok = false;
+        text = vfs.readFileString(path, &ok);
+        if (!ok) { sh.io()->printf("grep: %s: No such file\r\n", fileArg); return 1; }
+    } else if (sh.hasStdin()) {
+        text = sh.stdinBuf();
+    } else {
+        sh.io()->writeLine("grep: no input");
+        return 1;
+    }
+
+    String pat(pattern);
+    if (ignoreCase) pat.toLowerCase();
+
+    int lineNo = 0, matches = 0, pos = 0;
+    while (pos < (int)text.length()) {
+        int nl = text.indexOf('\n', pos);
+        String line = (nl < 0) ? text.substring(pos) : text.substring(pos, nl);
+        line.replace("\r", "");
+        lineNo++;
+
+        String cmp = line;
+        if (ignoreCase) cmp.toLowerCase();
+        bool found = (cmp.indexOf(pat) >= 0);
+        if (invert) found = !found;
+        if (found) {
+            matches++;
+            if (showNum) sh.io()->printf("%d:", lineNo);
+            sh.io()->writeStr(line.c_str());
+            sh.io()->writeStr(sh.io()->isInteractive() ? "\r\n" : "\n");
+        }
+        if (nl < 0) break;
+        pos = nl + 1;
+    }
+    return matches > 0 ? 0 : 1;
+}
+
+static int cmd_wc(Shell& sh, int argc, char* argv[]) {
+    bool linesOnly = false;
+    const char* fileArg = nullptr;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-l") == 0) linesOnly = true;
+        else fileArg = argv[i];
+    }
+    String text;
+    if (fileArg) {
+        char path[SHELL_MAX_PATH];
+        VFS::normalizePath(sh.cwd(), fileArg, path, sizeof(path));
+        bool ok = false;
+        text = vfs.readFileString(path, &ok);
+        if (!ok) { sh.io()->printf("wc: %s: No such file\r\n", fileArg); return 1; }
+    } else if (sh.hasStdin()) {
+        text = sh.stdinBuf();
+    } else {
+        sh.io()->writeLine("usage: wc [-l] [file]");
+        return 1;
+    }
+
+    size_t lines = 0, words = 0, bytes = text.length();
+    bool inWord = false;
+    for (size_t i = 0; i < bytes; i++) {
+        char c = text[i];
+        if (c == '\n') lines++;
+        if (isspace((unsigned char)c)) inWord = false;
+        else if (!inWord) { inWord = true; words++; }
+    }
+    if (linesOnly) sh.io()->printf("%lu\r\n", (unsigned long)lines);
+    else sh.io()->printf("%7lu %7lu %7lu %s\r\n",
+                         (unsigned long)lines, (unsigned long)words, (unsigned long)bytes,
+                         fileArg ? fileArg : "");
+    return 0;
+}
+
+static int cmd_hexdump(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: hexdump <file> [max_bytes]"); return 1; }
+    char path[SHELL_MAX_PATH];
+    VFS::normalizePath(sh.cwd(), argv[1], path, sizeof(path));
+    size_t limit = (argc > 2) ? (size_t)atoi(argv[2]) : 256;
+    if (limit > 1024) limit = 1024;
+
+    uint8_t* buf = (uint8_t*)malloc(limit);
+    if (!buf) return 1;
+    int n = vfs.readFile(path, buf, limit);
+    if (n < 0) {
+        free(buf);
+        sh.io()->printf("hexdump: cannot read '%s'\r\n", argv[1]);
+        return 1;
+    }
+    for (int off = 0; off < n; off += 16) {
+        sh.io()->printf("%04x  ", off);
+        for (int i = 0; i < 16; i++) {
+            if (off + i < n) sh.io()->printf("%02x ", buf[off + i]);
+            else sh.io()->writeStr("   ");
+            if (i == 7) sh.io()->writeStr(" ");
+        }
+        sh.io()->writeStr(" |");
+        for (int i = 0; i < 16 && off + i < n; i++) {
+            uint8_t b = buf[off + i];
+            char ch = (b >= 32 && b < 127) ? (char)b : '.';
+            sh.io()->writeBytes((const uint8_t*)&ch, 1);
+        }
+        sh.io()->writeLine("|");
+    }
+    free(buf);
+    return 0;
+}
+
+static int cmd_df(Shell& sh, int, char*[]) {
+    size_t tot = vfs.totalBytes();
+    size_t used = vfs.usedBytes();
+    size_t avail = tot > used ? (tot - used) : 0;
+    unsigned pct = tot > 0 ? (unsigned)((used * 100ULL) / tot) : 0;
+    sh.io()->writeLine("Filesystem       Size     Used    Avail Use% Mounted on");
+    sh.io()->printf("littlefs      %5luKB  %5luKB  %5luKB %3u%% /\r\n",
+                    (unsigned long)(tot / 1024), (unsigned long)(used / 1024),
+                    (unsigned long)(avail / 1024), pct);
+    sh.io()->writeLine("procfs            0KB      0KB      0KB   0% /proc");
+    sh.io()->writeLine("devfs             0KB      0KB      0KB   0% /dev");
+    return 0;
+}
+
+static int cmd_edit(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: edit <file>"); return 1; }
+    if (!sh.rawIo()->isInteractive()) { sh.io()->writeLine("edit: requires interactive terminal"); return 1; }
+
+    char path[SHELL_MAX_PATH];
+    VFS::normalizePath(sh.cwd(), argv[1], path, sizeof(path));
+
+    bool ok = false;
+    String content = vfs.readFileString(path, &ok);
+    sh.io()->printf("\x1b[1;36m--- Espix Mini Editor: %s ---\x1b[0m\r\n", path);
+    sh.io()->writeLine("Commands on a new line: .w (save), .q (quit), .wq (save&quit), .p (print), .c (clear), .d (delete last line)");
+    if (ok && content.length() > 0) {
+        sh.io()->writeLine("Current content:");
+        printNormalizedNewlines(sh.io(), content);
+    }
+
+    char line[SHELL_MAX_LINE];
+    while (sh.rawIo()->isConnected()) {
+        sh.io()->writeStr("> ");
+        size_t len = 0;
+        while (sh.rawIo()->isConnected()) {
+            int c = sh.rawIo()->readByte(100);
+            if (c == -1) continue;
+            if (c == -2) return 0;
+            if (c == '\r' || c == '\n') { sh.io()->writeStr("\r\n"); break; }
+            if (c == 0x03) { sh.io()->writeStr("^C\r\nAborted.\r\n"); return 0; }
+            if ((c == 0x7F || c == 0x08) && len > 0) { len--; sh.io()->writeStr("\b \b"); continue; }
+            if (c >= 32 && c < 127 && len < sizeof(line) - 1) {
+                line[len++] = (char)c;
+                uint8_t b = (uint8_t)c;
+                sh.io()->writeBytes(&b, 1);
+            }
+        }
+        line[len] = '\0';
+        if (strcmp(line, ".q") == 0) break;
+        if (strcmp(line, ".w") == 0 || strcmp(line, ".wq") == 0) {
+            if (vfs.writeFile(path, (const uint8_t*)content.c_str(), content.length(), false)) {
+                sh.io()->printf("Saved %u bytes to %s\r\n", (unsigned)content.length(), path);
+            } else {
+                sh.io()->printf("Error saving %s\r\n", path);
+            }
+            if (strcmp(line, ".wq") == 0) break;
+            continue;
+        }
+        if (strcmp(line, ".p") == 0) {
+            printNormalizedNewlines(sh.io(), content);
+            continue;
+        }
+        if (strcmp(line, ".c") == 0) {
+            content = "";
+            sh.io()->writeLine("(cleared)");
+            continue;
+        }
+        if (strcmp(line, ".d") == 0) {
+            if (content.endsWith("\n")) content.remove(content.length() - 1);
+            int idx = content.lastIndexOf('\n');
+            if (idx >= 0) content = content.substring(0, idx + 1);
+            else content = "";
+            sh.io()->writeLine("(last line deleted)");
+            continue;
+        }
+        content += line;
+        content += "\n";
+    }
+    return 0;
+}
+
+// ---------------- System & Process Commands ----------------
+
+static int cmd_uname(Shell& sh, int argc, char* argv[]) {
+    if (argc > 1 && strcmp(argv[1], "-a") == 0) {
+        sh.io()->printf("%s %s %s %s FreeRTOS/%s\r\n",
+                        ESPIX_NAME, kernel.getHostname(), ESPIX_VERSION, ESPIX_ARCH, tskKERNEL_VERSION_NUMBER);
+    } else {
+        sh.io()->writeLine(ESPIX_NAME);
+    }
+    return 0;
+}
+
+static int cmd_uptime(Shell& sh, int, char*[]) {
+    char up[32];
+    kernel.formatUptime(up, sizeof(up));
+    sh.io()->printf("up %s, %d ssh session(s), free RAM %lu KB\r\n",
+                    up, kernel.activeSshSessions(), (unsigned long)(ESP.getFreeHeap() / 1024));
+    return 0;
+}
+
+static int cmd_free(Shell& sh, int argc, char* argv[]) {
+    bool human = (argc > 1 && strcmp(argv[1], "-h") == 0);
+    size_t tot = ESP.getHeapSize();
+    size_t fre = ESP.getFreeHeap();
+    size_t used = tot - fre;
+    size_t minf = ESP.getMinFreeHeap();
+    size_t maxb = ESP.getMaxAllocHeap();
+    sh.io()->writeLine("              total        used        free     minfree    maxblock");
+    if (human) {
+        sh.io()->printf("Mem:       %6luKB    %6luKB    %6luKB    %6luKB    %6luKB\r\n",
+                        (unsigned long)(tot / 1024), (unsigned long)(used / 1024),
+                        (unsigned long)(fre / 1024), (unsigned long)(minf / 1024),
+                        (unsigned long)(maxb / 1024));
+    } else {
+        sh.io()->printf("Mem:       %8lu    %8lu    %8lu    %8lu    %8lu\r\n",
+                        (unsigned long)tot, (unsigned long)used,
+                        (unsigned long)fre, (unsigned long)minf, (unsigned long)maxb);
+    }
+    return 0;
+}
+
+static int cmd_ps(Shell& sh, int, char*[]) {
+    String s = vfs.readFileString("/proc/tasks");
+    printNormalizedNewlines(sh.io(), s);
+    return 0;
+}
+
+static int cmd_top(Shell& sh, int, char*[]) {
+    if (!sh.rawIo()->isInteractive()) {
+        return cmd_ps(sh, 0, nullptr);
+    }
+    while (sh.rawIo()->isConnected()) {
+        sh.io()->writeStr("\x1b[2J\x1b[H");
+        char up[32];
+        kernel.formatUptime(up, sizeof(up));
+        sh.io()->printf("\x1b[1;36m%s top\x1b[0m - up %s | Heap: %lu/%lu KB | SSH: %d | (press 'q' or Ctrl+C)\r\n\r\n",
+                        ESPIX_NAME, up,
+                        (unsigned long)(ESP.getFreeHeap() / 1024),
+                        (unsigned long)(ESP.getHeapSize() / 1024),
+                        kernel.activeSshSessions());
+        String tasks = vfs.readFileString("/proc/tasks");
+        printNormalizedNewlines(sh.io(), tasks);
+
+        // Wait 1s while polling for 'q' or Ctrl+C
+        for (int i = 0; i < 10; i++) {
+            int c = sh.rawIo()->readByte(100);
+            if (c == 'q' || c == 'Q' || c == 0x03 || c == -2) {
+                sh.io()->writeStr("\r\n");
+                return 0;
+            }
+        }
+    }
+    return 0;
+}
+
+static int cmd_dmesg(Shell& sh, int, char*[]) {
+    String s = vfs.readFileString("/proc/dmesg");
+    printNormalizedNewlines(sh.io(), s);
+    return 0;
+}
+
+static int cmd_hostname(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) {
+        sh.io()->writeLine(kernel.getHostname());
+        return 0;
+    }
+    if (!kernel.setHostname(argv[1])) {
+        sh.io()->writeLine("hostname: invalid name");
+        return 1;
+    }
+    sh.io()->printf("Hostname set to '%s'\r\n", kernel.getHostname());
+    return 0;
+}
+
+static int cmd_whoami(Shell& sh, int, char*[]) {
+    sh.io()->writeLine(sh.user());
+    return 0;
+}
+
+static int cmd_id(Shell& sh, int, char*[]) {
+    UserRecord rec;
+    if (kernel.findUser(sh.user(), rec)) {
+        sh.io()->printf("uid=%u(%s) gid=%u(%s) home=%s\r\n", rec.uid, rec.username, rec.gid, rec.username, rec.home);
+    } else {
+        sh.io()->printf("uid=0(%s) gid=0(%s)\r\n", sh.user(), sh.user());
+    }
+    return 0;
+}
+
+static int cmd_passwd(Shell& sh, int argc, char* argv[]) {
+    const char* targetUser = (argc > 1) ? argv[1] : sh.user();
+    char p1[64], p2[64];
+    if (!sh.readMaskedLine("New password: ", p1, sizeof(p1))) return 1;
+    if (!sh.readMaskedLine("Retype new password: ", p2, sizeof(p2))) return 1;
+    if (strcmp(p1, p2) != 0) {
+        sh.io()->writeLine("passwd: passwords do not match");
+        return 1;
+    }
+    if (strlen(p1) < 3) {
+        sh.io()->writeLine("passwd: password too short (min 3 chars)");
+        return 1;
+    }
+    if (kernel.setUserPassword(targetUser, p1)) {
+        sh.io()->printf("passwd: password updated for '%s'\r\n", targetUser);
+        return 0;
+    }
+    sh.io()->writeLine("passwd: failed to update /etc/shadow");
+    return 1;
+}
+
+static int cmd_date(Shell& sh, int, char*[]) {
+    time_t now = time(nullptr);
+    struct tm tmNow;
+    localtime_r(&now, &tmNow);
+    if (tmNow.tm_year + 1900 < 2020) {
+        char up[32];
+        kernel.formatUptime(up, sizeof(up));
+        sh.io()->printf("RTC unsynced (uptime %s). Run 'ntp' when connected to internet.\r\n", up);
+    } else {
+        char buf[64];
+        strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S UTC", &tmNow);
+        sh.io()->writeLine(buf);
+    }
+    return 0;
+}
+
+static int cmd_ntp(Shell& sh, int argc, char* argv[]) {
+    const char* server = (argc > 1) ? argv[1] : "pool.ntp.org";
+    long tzOffset = (argc > 2) ? atol(argv[2]) * 3600L : 3 * 3600L; // default UTC+3
+    sh.io()->printf("Syncing clock with %s...\r\n", server);
+    configTime(tzOffset, 0, server, "time.nist.gov");
+    struct tm tmNow;
+    if (getLocalTime(&tmNow, 6000)) {
+        char buf[64];
+        strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tmNow);
+        sh.io()->printf("Clock synced: %s\r\n", buf);
+        return 0;
+    }
+    sh.io()->writeLine("ntp: sync timed out");
+    return 1;
+}
+
+static int cmd_sleep(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: sleep <seconds>"); return 1; }
+    float sec = atof(argv[1]);
+    if (sec <= 0) return 0;
+    uint32_t ms = (uint32_t)(sec * 1000.0f);
+    uint32_t elapsed = 0;
+    while (elapsed < ms) {
+        uint32_t step = (ms - elapsed > 100) ? 100 : (ms - elapsed);
+        if (sh.rawIo()->isInteractive()) {
+            int c = sh.rawIo()->readByte(step);
+            if (c == 0x03) { sh.io()->writeStr("^C\r\n"); return 130; }
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(step));
+        }
+        elapsed += step;
+    }
+    return 0;
+}
+
+static int cmd_clear(Shell& sh, int, char*[]) {
+    sh.io()->writeStr("\x1b[2J\x1b[H");
+    return 0;
+}
+
+static int cmd_history(Shell& sh, int, char*[]) {
+    for (int i = 0; i < sh.historyCount(); i++) {
+        sh.io()->printf("%4d  %s\r\n", i + 1, sh.historyAt(i));
+    }
+    return 0;
+}
+
+static int cmd_env(Shell& sh, int, char*[]) {
+    const EnvVar* tbl = sh.envTable();
+    for (int i = 0; i < SHELL_MAX_ENV; i++) {
+        if (tbl[i].used) sh.io()->printf("%s=%s\r\n", tbl[i].key, tbl[i].val);
+    }
+    return 0;
+}
+
+static int cmd_export(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) return cmd_env(sh, argc, argv);
+    for (int i = 1; i < argc; i++) {
+        char* eq = strchr(argv[i], '=');
+        if (!eq) continue;
+        *eq = '\0';
+        sh.setEnv(argv[i], eq + 1);
+    }
+    return 0;
+}
+
+static int cmd_unset(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) return 1;
+    sh.unsetEnv(argv[1]);
+    return 0;
+}
+
+static int cmd_sh(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: sh <script.sh>"); return 1; }
+    char path[SHELL_MAX_PATH];
+    VFS::normalizePath(sh.cwd(), argv[1], path, sizeof(path));
+    return sh.execScript(path);
+}
+
+static int cmd_reboot(Shell& sh, int, char*[]) {
+    sh.io()->writeLine("Rebooting EspixOS...");
+    vTaskDelay(pdMS_TO_TICKS(250));
+    ESP.restart();
+    return 0;
+}
+
+static int cmd_poweroff(Shell& sh, int argc, char* argv[]) {
+    uint64_t sec = (argc > 1) ? (uint64_t)atoll(argv[1]) : 0;
+    if (sec > 0) {
+        sh.io()->printf("Entering deep sleep for %llu s...\r\n", (unsigned long long)sec);
+        esp_sleep_enable_timer_wakeup(sec * 1000000ULL);
+    } else {
+        sh.io()->writeLine("Halting into deep sleep (reset button to wake)...");
+    }
+    vTaskDelay(pdMS_TO_TICKS(250));
+    esp_deep_sleep_start();
+    return 0;
+}
+
+static int cmd_exit(Shell& sh, int, char*[]) {
+    sh.requestExit();
+    return 0;
+}
+
+// ---------------- Networking Commands ----------------
+
+static int cmd_ifconfig(Shell& sh, int, char*[]) {
+    String s = vfs.readFileString("/proc/net");
+    printNormalizedNewlines(sh.io(), s);
+    char fp[65];
+    kernel.getHostFingerprintHex(fp);
+    sh.io()->printf("Host Fingerprint: %s\r\n", fp);
+    return 0;
+}
+
+static int cmd_wifi(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2 || strcmp(argv[1], "status") == 0) {
+        return cmd_ifconfig(sh, 0, nullptr);
+    }
+    if (strcmp(argv[1], "scan") == 0) {
+        sh.io()->writeLine("Scanning Wi-Fi networks...");
+        int n = WiFi.scanNetworks();
+        if (n <= 0) {
+            sh.io()->writeLine("No networks found.");
+            return 0;
+        }
+        sh.io()->writeLine("RSSI  CH  ENC   SSID");
+        for (int i = 0; i < n; i++) {
+            const char* enc = (WiFi.encryptionType(i) == WIFI_AUTH_OPEN) ? "OPEN" : "WPA*";
+            sh.io()->printf("%4d  %2d  %-4s  %s\r\n",
+                            WiFi.RSSI(i), WiFi.channel(i), enc, WiFi.SSID(i).c_str());
+        }
+        WiFi.scanDelete();
+        return 0;
+    }
+    if (strcmp(argv[1], "connect") == 0) {
+        if (argc < 3) { sh.io()->writeLine("usage: wifi connect <ssid> [password] [--save]"); return 1; }
+        const char* ssid = argv[2];
+        const char* pass = (argc >= 4 && strcmp(argv[3], "--save") != 0) ? argv[3] : "";
+        bool save = false;
+        for (int i = 3; i < argc; i++) if (strcmp(argv[i], "--save") == 0) save = true;
+
+        sh.io()->printf("Connecting to '%s'...\r\n", ssid);
+        if (kernel.connectWifi(ssid, pass, 12000)) {
+            sh.io()->printf("Connected! IP: %s\r\n", WiFi.localIP().toString().c_str());
+            if (save) {
+                kernel.saveWifiConfig(ssid, pass, false);
+                sh.io()->writeLine("Saved to /etc/wifi.conf");
+            }
+            return 0;
+        }
+        sh.io()->writeLine("wifi: connection failed");
+        return 1;
+    }
+    if (strcmp(argv[1], "ap") == 0) {
+        const char* ssid = (argc >= 3) ? argv[2] : "EspixOS-AP";
+        const char* pass = (argc >= 4 && strcmp(argv[3], "--save") != 0) ? argv[3] : "espix1234";
+        bool save = false;
+        for (int i = 3; i < argc; i++) if (strcmp(argv[i], "--save") == 0) save = true;
+        if (kernel.startSoftAP(ssid, pass)) {
+            sh.io()->printf("SoftAP '%s' started. IP: %s\r\n", ssid, WiFi.softAPIP().toString().c_str());
+            if (save) {
+                kernel.saveWifiConfig(ssid, pass, true);
+                sh.io()->writeLine("Saved to /etc/wifi.conf");
+            }
+            return 0;
+        }
+        return 1;
+    }
+    if (strcmp(argv[1], "disconnect") == 0) {
+        WiFi.disconnect(true);
+        sh.io()->writeLine("Wi-Fi disconnected.");
+        return 0;
+    }
+    sh.io()->writeLine("usage: wifi [status|scan|connect <ssid> [pass] [--save]|ap [ssid] [pass] [--save]|disconnect]");
+    return 1;
+}
+
+struct PingCtx {
+    SessionIO* io;
+    SemaphoreHandle_t done;
+    int rxCount;
+};
+
+static void onPingSuccess(esp_ping_handle_t hdl, void* args) {
+    PingCtx* ctx = (PingCtx*)args;
+    uint16_t seqno; uint32_t elapsed, recvLen; uint8_t ttl; ip_addr_t target;
+    esp_ping_get_profile(hdl, ESP_PING_PROF_SEQNO, &seqno, sizeof(seqno));
+    esp_ping_get_profile(hdl, ESP_PING_PROF_TTL, &ttl, sizeof(ttl));
+    esp_ping_get_profile(hdl, ESP_PING_PROF_IPADDR, &target, sizeof(target));
+    esp_ping_get_profile(hdl, ESP_PING_PROF_SIZE, &recvLen, sizeof(recvLen));
+    esp_ping_get_profile(hdl, ESP_PING_PROF_TIMEGAP, &elapsed, sizeof(elapsed));
+    ctx->rxCount++;
+    ctx->io->printf("%lu bytes from %s: icmp_seq=%u ttl=%u time=%lu ms\r\n",
+                    (unsigned long)recvLen, ipaddr_ntoa(&target), seqno, ttl, (unsigned long)elapsed);
+}
+
+static void onPingTimeout(esp_ping_handle_t hdl, void* args) {
+    PingCtx* ctx = (PingCtx*)args;
+    uint16_t seqno;
+    esp_ping_get_profile(hdl, ESP_PING_PROF_SEQNO, &seqno, sizeof(seqno));
+    ctx->io->printf("Request timeout for icmp_seq=%u\r\n", seqno);
+}
+
+static void onPingEnd(esp_ping_handle_t hdl, void* args) {
+    PingCtx* ctx = (PingCtx*)args;
+    uint32_t tx = 0, rx = 0, totalTime = 0;
+    esp_ping_get_profile(hdl, ESP_PING_PROF_REQUEST, &tx, sizeof(tx));
+    esp_ping_get_profile(hdl, ESP_PING_PROF_REPLY, &rx, sizeof(rx));
+    esp_ping_get_profile(hdl, ESP_PING_PROF_DURATION, &totalTime, sizeof(totalTime));
+    ctx->io->printf("--- %lu transmitted, %lu received, time %lu ms ---\r\n",
+                    (unsigned long)tx, (unsigned long)rx, (unsigned long)totalTime);
+    xSemaphoreGive(ctx->done);
+}
+
+static int cmd_ping(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: ping <host> [count]"); return 1; }
+    int count = (argc > 2) ? atoi(argv[2]) : 4;
+    if (count < 1) count = 1;
+    if (count > 20) count = 20;
+
+    IPAddress ip;
+    if (!WiFi.hostByName(argv[1], ip)) {
+        sh.io()->printf("ping: cannot resolve '%s'\r\n", argv[1]);
+        return 1;
+    }
+
+    ip_addr_t target;
+    IP_ADDR4(&target, ip[0], ip[1], ip[2], ip[3]);
+
+    esp_ping_config_t cfg = ESP_PING_DEFAULT_CONFIG();
+    cfg.target_addr = target;
+    cfg.count = count;
+    cfg.interval_ms = 1000;
+    cfg.timeout_ms = 1500;
+
+    PingCtx ctx{sh.io(), xSemaphoreCreateBinary(), 0};
+    esp_ping_callbacks_t cbs{};
+    cbs.on_ping_success = onPingSuccess;
+    cbs.on_ping_timeout = onPingTimeout;
+    cbs.on_ping_end = onPingEnd;
+    cbs.cb_args = &ctx;
+
+    esp_ping_handle_t hdl = nullptr;
+    if (esp_ping_new_session(&cfg, &cbs, &hdl) != ESP_OK) {
+        vSemaphoreDelete(ctx.done);
+        sh.io()->writeLine("ping: failed to start session");
+        return 1;
+    }
+    sh.io()->printf("PING %s (%s): %d packets\r\n", argv[1], ip.toString().c_str(), count);
+    esp_ping_start(hdl);
+    xSemaphoreTake(ctx.done, pdMS_TO_TICKS((count + 2) * 2000));
+    esp_ping_stop(hdl);
+    esp_ping_delete_session(hdl);
+    vSemaphoreDelete(ctx.done);
+    return ctx.rxCount > 0 ? 0 : 1;
+}
+
+static int cmd_curl(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: curl <http://url> [-o file]"); return 1; }
+    const char* url = argv[1];
+    const char* outFile = nullptr;
+    for (int i = 2; i < argc - 1; i++) {
+        if (strcmp(argv[i], "-o") == 0) outFile = argv[i + 1];
+    }
+
+    HTTPClient http;
+    http.setTimeout(8000);
+    if (!http.begin(url)) {
+        sh.io()->writeLine("curl: invalid URL");
+        return 1;
+    }
+    int code = http.GET();
+    if (code <= 0) {
+        sh.io()->printf("curl: request failed (%s)\r\n", http.errorToString(code).c_str());
+        http.end();
+        return 1;
+    }
+    String body = http.getString();
+    http.end();
+
+    if (outFile) {
+        char path[SHELL_MAX_PATH];
+        VFS::normalizePath(sh.cwd(), outFile, path, sizeof(path));
+        if (vfs.writeFile(path, (const uint8_t*)body.c_str(), body.length(), false)) {
+            sh.io()->printf("HTTP %d -> saved %u bytes to %s\r\n", code, (unsigned)body.length(), path);
+        } else {
+            sh.io()->printf("curl: failed to write %s\r\n", path);
+            return 1;
+        }
+    } else {
+        printNormalizedNewlines(sh.io(), body);
+        if (!body.endsWith("\n")) sh.io()->writeStr("\r\n");
+    }
+    return (code >= 200 && code < 400) ? 0 : 1;
+}
+
+static int cmd_nslookup(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: nslookup <domain>"); return 1; }
+    IPAddress ip;
+    if (WiFi.hostByName(argv[1], ip)) {
+        sh.io()->printf("Name:    %s\r\nAddress: %s\r\n", argv[1], ip.toString().c_str());
+        return 0;
+    }
+    sh.io()->printf("nslookup: can't resolve '%s'\r\n", argv[1]);
+    return 1;
+}
+
+// ---------------- Hardware (ESP32) Commands ----------------
+
+static int cmd_gpio(Shell& sh, int argc, char* argv[]) {
+    if (argc < 3) {
+        sh.io()->writeLine("usage: gpio read <pin> | gpio write <pin> <0|1> | gpio mode <pin> <in|out|pullup> | gpio adc <pin>");
+        return 1;
+    }
+    int pin = atoi(argv[2]);
+    if (pin < 0 || pin > 39 || (pin >= 6 && pin <= 11)) {
+        sh.io()->printf("gpio: invalid or flash-reserved pin %d\r\n", pin);
+        return 1;
+    }
+    if (strcmp(argv[1], "read") == 0) {
+        sh.io()->printf("%d\r\n", digitalRead(pin));
+        return 0;
+    }
+    if (strcmp(argv[1], "write") == 0 && argc >= 4) {
+        if (pin > 33) { sh.io()->writeLine("gpio: pins 34-39 are input-only"); return 1; }
+        int val = atoi(argv[3]) ? HIGH : LOW;
+        pinMode(pin, OUTPUT);
+        digitalWrite(pin, val);
+        sh.io()->printf("GPIO%d = %d\r\n", pin, val);
+        return 0;
+    }
+    if (strcmp(argv[1], "mode") == 0 && argc >= 4) {
+        if (strcmp(argv[3], "out") == 0 && pin <= 33) pinMode(pin, OUTPUT);
+        else if (strcmp(argv[3], "pullup") == 0) pinMode(pin, INPUT_PULLUP);
+        else pinMode(pin, INPUT);
+        sh.io()->printf("GPIO%d mode -> %s\r\n", pin, argv[3]);
+        return 0;
+    }
+    if (strcmp(argv[1], "adc") == 0) {
+        sh.io()->printf("%d\r\n", analogRead(pin));
+        return 0;
+    }
+    sh.io()->writeLine("gpio: unknown subcommand");
+    return 1;
+}
+
+static int cmd_i2cscan(Shell& sh, int argc, char* argv[]) {
+    int sda = (argc > 1) ? atoi(argv[1]) : 21;
+    int scl = (argc > 2) ? atoi(argv[2]) : 22;
+    Wire.begin(sda, scl);
+    sh.io()->printf("Scanning I2C (SDA=%d, SCL=%d)...\r\n", sda, scl);
+    int found = 0;
+    for (uint8_t addr = 1; addr < 127; addr++) {
+        Wire.beginTransmission(addr);
+        if (Wire.endTransmission() == 0) {
+            sh.io()->printf("  Found device at 0x%02X\r\n", addr);
+            found++;
+        }
+    }
+    if (found == 0) sh.io()->writeLine("No I2C devices found.");
+    return 0;
+}
+
+static int cmd_sysinfo(Shell& sh, int, char*[]) {
+    printNormalizedNewlines(sh.io(), vfs.readFileString("/proc/cpuinfo"));
+    sh.io()->writeStr("\r\n");
+    printNormalizedNewlines(sh.io(), vfs.readFileString("/proc/meminfo"));
+    return 0;
+}
+
+static int cmd_help(Shell& sh, int, char*[]);
+
+// ---------------- Command Registry ----------------
+
+static const CommandSpec kCommands[] = {
+    {"cat",      "Print file contents",             cmd_cat},
+    {"cd",       "Change directory",                cmd_cd},
+    {"clear",    "Clear terminal screen",           cmd_clear},
+    {"cp",       "Copy file",                       cmd_cp},
+    {"curl",     "HTTP GET request",                cmd_curl},
+    {"date",     "Show system date/time",           cmd_date},
+    {"df",       "Show filesystem disk usage",      cmd_df},
+    {"dmesg",    "Show kernel log ring buffer",     cmd_dmesg},
+    {"echo",     "Print text to stdout",            cmd_echo},
+    {"edit",     "Mini interactive text editor",    cmd_edit},
+    {"env",      "Show environment variables",      cmd_env},
+    {"exit",     "Close shell session",             cmd_exit},
+    {"export",   "Set environment variable",        cmd_export},
+    {"free",     "Show RAM usage (-h)",             cmd_free},
+    {"gpio",     "Read/write/ADC ESP32 GPIOs",      cmd_gpio},
+    {"grep",     "Search text lines (-i -n -v)",    cmd_grep},
+    {"head",     "First N lines of file/pipe",      cmd_head},
+    {"help",     "List available commands",         cmd_help},
+    {"hexdump",  "Hex dump of a file",              cmd_hexdump},
+    {"history",  "Show command history",            cmd_history},
+    {"hostname", "Get or set hostname",             cmd_hostname},
+    {"i2cscan",  "Scan I2C bus for devices",        cmd_i2cscan},
+    {"id",       "Show user/group IDs",             cmd_id},
+    {"ifconfig", "Show network & E-SSH status",     cmd_ifconfig},
+    {"ip",       "Alias for ifconfig",              cmd_ifconfig},
+    {"ls",       "List directory (-l)",             cmd_ls},
+    {"mkdir",    "Create directory",                cmd_mkdir},
+    {"mv",       "Move/rename file",                cmd_mv},
+    {"nslookup", "DNS lookup",                      cmd_nslookup},
+    {"ntp",      "Sync system clock via NTP",       cmd_ntp},
+    {"passwd",   "Change user password",            cmd_passwd},
+    {"ping",     "Send ICMP echo requests",         cmd_ping},
+    {"poweroff", "Enter ESP32 deep sleep",          cmd_poweroff},
+    {"ps",       "List running FreeRTOS tasks",     cmd_ps},
+    {"pwd",      "Print working directory",         cmd_pwd},
+    {"reboot",   "Reboot ESP32",                    cmd_reboot},
+    {"rm",       "Remove file/dir (-r)",            cmd_rm},
+    {"sh",       "Execute a shell script",          cmd_sh},
+    {"sleep",    "Sleep N seconds",                 cmd_sleep},
+    {"sysinfo",  "Detailed hardware & RAM info",    cmd_sysinfo},
+    {"tail",     "Last N lines of file/pipe",       cmd_tail},
+    {"top",      "Live task & RAM monitor",         cmd_top},
+    {"touch",    "Create empty file",               cmd_touch},
+    {"uname",    "System name & kernel info (-a)",  cmd_uname},
+    {"unset",    "Delete environment variable",     cmd_unset},
+    {"uptime",   "Show system uptime",              cmd_uptime},
+    {"wc",       "Count lines/words/bytes (-l)",    cmd_wc},
+    {"whoami",   "Print current user",              cmd_whoami},
+    {"wifi",     "Manage Wi-Fi (scan/connect/ap)",  cmd_wifi},
+};
+
+static int cmd_help(Shell& sh, int, char*[]) {
+    sh.io()->printf("\x1b[1;36m%s %s Built-in Commands (%u):\x1b[0m\r\n",
+                    ESPIX_NAME, ESPIX_VERSION, (unsigned)getCommandCount());
+    for (size_t i = 0; i < getCommandCount(); i++) {
+        sh.io()->printf("  \x1b[1;32m%-10s\x1b[0m %s\r\n", kCommands[i].name, kCommands[i].help);
+    }
+    sh.io()->writeLine("\r\nSupports pipes (|), redirects (> >>), chaining (; && ||), $VAR, Tab, /proc/*, /dev/*");
+    return 0;
+}
+
+size_t getCommandCount() {
+    return sizeof(kCommands) / sizeof(kCommands[0]);
+}
+
+const CommandSpec& getCommandAt(size_t idx) {
+    return kCommands[idx];
+}
+
+int dispatchCommand(Shell& sh, int argc, char* argv[]) {
+    if (argc <= 0) return 0;
+    for (size_t i = 0; i < getCommandCount(); i++) {
+        if (strcmp(kCommands[i].name, argv[0]) == 0) {
+            return kCommands[i].fn(sh, argc, argv);
+        }
+    }
+    // Check if argv[0] is an executable script path (e.g. ./welcome.sh or /root/welcome.sh)
+    if (strchr(argv[0], '/')) {
+        char path[SHELL_MAX_PATH];
+        VFS::normalizePath(sh.cwd(), argv[0], path, sizeof(path));
+        if (vfs.stat(path) == VfsEntryType::FILE) {
+            return sh.execScript(path);
+        }
+    }
+    sh.io()->printf("sh: %s: command not found\r\n", argv[0]);
+    return 127;
+}

@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""
+espssh - Ultra-lightweight encrypted SSH client for EspixOS (E-SSH v1)
+Protocol: Ephemeral X25519 + HKDF-SHA256 + AES-256-GCM + Salted HMAC-SHA256 Auth
+
+Usage:
+  espssh root@192.168.4.1                        # Interactive PTY shell
+  espssh root@192.168.4.1 -p 22 "uname -a"       # One-shot remote command
+  espssh put local.sh root@192.168.4.1:/root/a.sh # Encrypted file upload
+  espssh get root@192.168.4.1:/proc/meminfo .    # Encrypted file download
+  espssh --serial /dev/ttyUSB0                   # Direct UART console
+"""
+
+import argparse
+import getpass
+import hashlib
+import hmac
+import os
+import select
+import socket
+import struct
+import sys
+import termios
+import tty
+
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.hashes import SHA256
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+MSG_AUTH_REQ    = 0x01
+MSG_AUTH_SALT   = 0x02
+MSG_AUTH_RESP   = 0x03
+MSG_AUTH_OK     = 0x04
+MSG_AUTH_FAIL   = 0x05
+
+MSG_OPEN_SHELL  = 0x10
+MSG_EXEC        = 0x11
+MSG_DATA        = 0x12
+MSG_EXIT_STATUS = 0x13
+MSG_CLOSE       = 0x14
+
+MSG_SCP_PUT_HDR = 0x20
+MSG_SCP_DATA    = 0x21
+MSG_SCP_GET_REQ = 0x22
+MSG_SCP_OK      = 0x23
+MSG_SCP_ERR     = 0x24
+
+MSG_PING        = 0x30
+MSG_PONG        = 0x31
+
+MAX_FRAME_LEN   = 1024
+KNOWN_HOSTS     = os.path.expanduser("~/.espssh_known_hosts")
+
+
+def recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("Connection closed by peer")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def build_nonce(iv_base: bytes, seq: int) -> bytes:
+    seq_be = struct.pack(">Q", seq)
+    tail = bytes(iv_base[4 + i] ^ seq_be[i] for i in range(8))
+    return iv_base[:4] + tail
+
+
+def check_known_host(host: str, port: int, fp_hex: str, auto_accept: bool = False):
+    key = f"{host}:{port}"
+    entries = {}
+    if os.path.exists(KNOWN_HOSTS):
+        with open(KNOWN_HOSTS, "r", encoding="utf-8") as f:
+            for line in f:
+                parts = line.strip().split()
+                if len(parts) == 2:
+                    entries[parts[0]] = parts[1]
+
+    if key in entries:
+        if entries[key] != fp_hex:
+            print(f"\x1b[1;31mWARNING: HOST FINGERPRINT CHANGED FOR {key}!\x1b[0m", file=sys.stderr)
+            print(f"  Expected: {entries[key]}", file=sys.stderr)
+            print(f"  Received: {fp_hex}", file=sys.stderr)
+            print(f"Remove old entry from {KNOWN_HOSTS} if you reflashed the ESP32.", file=sys.stderr)
+            sys.exit(2)
+        return
+
+    if not auto_accept:
+        print(f"Authenticity of host '{key}' can't be established.", file=sys.stderr)
+        print(f"E-SSH SHA256 fingerprint: {fp_hex[:32]}...", file=sys.stderr)
+        ans = input("Are you sure you want to continue connecting (yes/no)? ").strip().lower()
+        if ans not in ("y", "yes"):
+            sys.exit(1)
+
+    with open(KNOWN_HOSTS, "a", encoding="utf-8") as f:
+        f.write(f"{key} {fp_hex}\n")
+
+
+class EsshClient:
+    def __init__(self, host: str, port: int, timeout: float = 10.0):
+        self.host = host
+        self.port = port
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.tx_seq = 0
+        self.rx_seq = 0
+        self.tx_gcm = None
+        self.rx_gcm = None
+        self.tx_iv = b""
+        self.rx_iv = b""
+        self.auth_challenge = b""
+        self.host_fp = b""
+
+    def handshake(self, auto_accept: bool = False):
+        # 1. Receive ServerHello: "ESSH1"(5) + pub(32) + nonce(16) + fp(32) = 85B
+        shello = recv_exact(self.sock, 85)
+        if shello[:5] != b"ESSH1":
+            raise RuntimeError(f"Invalid server banner: {shello[:5]!r}")
+        server_pub_bytes = shello[5:37]
+        server_nonce = shello[37:53]
+        self.host_fp = shello[53:85]
+
+        check_known_host(self.host, self.port, self.host_fp.hex(), auto_accept=auto_accept)
+
+        # 2. Generate ephemeral X25519 keypair & send ClientHello
+        priv = X25519PrivateKey.generate()
+        pub_bytes = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        client_nonce = os.urandom(16)
+        self.sock.sendall(b"ESSH1" + pub_bytes + client_nonce)
+
+        # 3. Compute X25519 shared secret + HKDF-SHA256 keys
+        shared = priv.exchange(X25519PublicKey.from_public_bytes(server_pub_bytes))
+        salt = server_nonce + client_nonce
+        info = b"ESSH1-KEYS" + self.host_fp
+        okm = HKDF(algorithm=SHA256(), length=112, salt=salt, info=info).derive(shared)
+
+        key_c2s = okm[0:32]
+        key_s2c = okm[32:64]
+        self.tx_iv = okm[64:76]
+        self.rx_iv = okm[76:88]
+        self.auth_challenge = okm[88:112]
+
+        self.tx_gcm = AESGCM(key_c2s)
+        self.rx_gcm = AESGCM(key_s2c)
+
+    def send_frame(self, msg_type: int, payload: bytes = b""):
+        if len(payload) > MAX_FRAME_LEN:
+            raise ValueError("Payload exceeds ESSH_MAX_FRAME_LEN")
+        hdr = struct.pack(">HB", len(payload), msg_type)
+        aad = struct.pack(">Q", self.tx_seq) + hdr
+        nonce = build_nonce(self.tx_iv, self.tx_seq)
+        ct_and_tag = self.tx_gcm.encrypt(nonce, payload, aad)
+        self.tx_seq += 1
+        self.sock.sendall(hdr + ct_and_tag)
+
+    def recv_frame(self):
+        hdr = recv_exact(self.sock, 3)
+        plen, msg_type = struct.unpack(">HB", hdr)
+        if plen > MAX_FRAME_LEN:
+            raise RuntimeError(f"Frame too large: {plen}")
+        ct_and_tag = recv_exact(self.sock, plen + 16)
+        aad = struct.pack(">Q", self.rx_seq) + hdr
+        nonce = build_nonce(self.rx_iv, self.rx_seq)
+        pt = self.rx_gcm.decrypt(nonce, ct_and_tag, aad)
+        self.rx_seq += 1
+        return msg_type, pt
+
+    def authenticate(self, user: str, password: str = None):
+        for _ in range(3):
+            pw = password if password is not None else getpass.getpass(f"{user}@{self.host}'s password: ")
+            self.send_frame(MSG_AUTH_REQ, user.encode("utf-8"))
+            t, salt = self.recv_frame()
+            if t != MSG_AUTH_SALT or len(salt) != 16:
+                raise RuntimeError("Unexpected auth salt response")
+
+            pw_hash = hashlib.sha256(salt + pw.encode("utf-8")).digest()
+            proof = hmac.new(self.auth_challenge, pw_hash, hashlib.sha256).digest()
+            self.send_frame(MSG_AUTH_RESP, proof)
+
+            t, msg = self.recv_frame()
+            if t == MSG_AUTH_OK:
+                return True
+            print(msg.decode("utf-8", errors="replace"), file=sys.stderr)
+            if password is not None:
+                return False
+        return False
+
+    def interactive_shell(self):
+        self.send_frame(MSG_OPEN_SHELL)
+        self.sock.settimeout(None)
+        stdin_fd = sys.stdin.fileno()
+        is_tty = os.isatty(stdin_fd)
+        old_attrs = termios.tcgetattr(stdin_fd) if is_tty else None
+        try:
+            if is_tty:
+                tty.setraw(stdin_fd)
+            while True:
+                rlist, _, _ = select.select([self.sock, stdin_fd], [], [], 0.2)
+                if self.sock in rlist:
+                    try:
+                        t, data = self.recv_frame()
+                    except ConnectionError:
+                        break
+                    if t == MSG_DATA:
+                        os.write(sys.stdout.fileno(), data)
+                    elif t == MSG_CLOSE:
+                        break
+                    elif t == MSG_PING:
+                        self.send_frame(MSG_PONG, data)
+                if stdin_fd in rlist:
+                    chunk = os.read(stdin_fd, 256)
+                    if not chunk:
+                        self.send_frame(MSG_CLOSE)
+                        break
+                    self.send_frame(MSG_DATA, chunk)
+        finally:
+            if old_attrs is not None:
+                termios.tcsetattr(stdin_fd, termios.TCSADRAIN, old_attrs)
+
+    def exec_command(self, cmd: str) -> int:
+        self.send_frame(MSG_EXEC, cmd.encode("utf-8"))
+        rc = 0
+        while True:
+            t, data = self.recv_frame()
+            if t == MSG_DATA:
+                os.write(sys.stdout.fileno(), data)
+            elif t == MSG_EXIT_STATUS and len(data) == 4:
+                rc = struct.unpack(">i", data)[0]
+            elif t == MSG_CLOSE:
+                break
+        return rc
+
+    def scp_put(self, local_path: str, remote_path: str):
+        with open(local_path, "rb") as f:
+            content = f.read()
+        hdr = struct.pack(">I", len(content)) + remote_path.encode("utf-8")
+        self.send_frame(MSG_SCP_PUT_HDR, hdr)
+        t, msg = self.recv_frame()
+        if t != MSG_SCP_OK:
+            raise RuntimeError(msg.decode("utf-8", errors="replace"))
+        for off in range(0, len(content), MAX_FRAME_LEN):
+            self.send_frame(MSG_SCP_DATA, content[off:off + MAX_FRAME_LEN])
+        if len(content) == 0:
+            self.send_frame(MSG_SCP_DATA, b"")
+        t, msg = self.recv_frame()
+        if t != MSG_SCP_OK:
+            raise RuntimeError(msg.decode("utf-8", errors="replace"))
+        print(f"Uploaded {local_path} -> {remote_path} ({len(content)} bytes)")
+
+    def scp_get(self, remote_path: str, local_path: str):
+        self.send_frame(MSG_SCP_GET_REQ, remote_path.encode("utf-8"))
+        t, msg = self.recv_frame()
+        if t != MSG_SCP_OK or len(msg) != 4:
+            raise RuntimeError(msg.decode("utf-8", errors="replace"))
+        expected = struct.unpack(">I", msg)[0]
+        if os.path.isdir(local_path):
+            local_path = os.path.join(local_path, os.path.basename(remote_path.rstrip("/")))
+        data = bytearray()
+        while True:
+            t, chunk = self.recv_frame()
+            if t != MSG_SCP_DATA:
+                raise RuntimeError("Unexpected SCP frame")
+            if not chunk:
+                break
+            data.extend(chunk)
+        with open(local_path, "wb") as f:
+            f.write(data)
+        print(f"Downloaded {remote_path} -> {local_path} ({len(data)}/{expected} bytes)")
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def run_serial_console(port: str, baud: int = 115200):
+    import serial
+    ser = serial.Serial(port, baud, timeout=0)
+    stdin_fd = sys.stdin.fileno()
+    old_attrs = termios.tcgetattr(stdin_fd)
+    print(f"Connected to EspixOS serial console on {port} ({baud} baud). Press Ctrl+] to quit.\r\n")
+    try:
+        tty.setraw(stdin_fd)
+        while True:
+            rlist, _, _ = select.select([ser.fileno(), stdin_fd], [], [], 0.1)
+            if ser.fileno() in rlist:
+                data = ser.read(512)
+                if data:
+                    os.write(sys.stdout.fileno(), data)
+            if stdin_fd in rlist:
+                ch = os.read(stdin_fd, 64)
+                if b"\x1d" in ch:  # Ctrl+]
+                    break
+                ser.write(ch)
+    finally:
+        termios.tcsetattr(stdin_fd, termios.TCSADRAIN, old_attrs)
+        ser.close()
+        print("\r\nSerial console closed.")
+
+
+def parse_target(spec: str):
+    if "@" in spec:
+        user, host = spec.split("@", 1)
+    else:
+        user, host = "root", spec
+    return user, host
+
+
+def main():
+    parser = argparse.ArgumentParser(description="EspixOS Encrypted SSH Client (E-SSH v1)")
+    parser.add_argument("-p", "--port", type=int, default=22, help="E-SSH TCP port (default: 22)")
+    parser.add_argument("-w", "--password", default=None, help="Password (non-interactive)")
+    parser.add_argument("-y", "--accept-host", action="store_true", help="Auto-accept new host fingerprint")
+    parser.add_argument("--serial", metavar="DEV", help="Open local serial console (e.g. /dev/ttyUSB0)")
+    parser.add_argument("--baud", type=int, default=115200, help="Serial baud rate")
+    parser.add_argument("args", nargs="*", help="[user@]host [cmd] | put <local> [user@]host:<remote> | get [user@]host:<remote> <local>")
+    ns = parser.parse_args()
+
+    if ns.serial:
+        run_serial_console(ns.serial, ns.baud)
+        return
+
+    if not ns.args:
+        parser.print_help()
+        sys.exit(1)
+
+    mode = "shell"
+    if ns.args[0] == "put" and len(ns.args) == 3:
+        mode = "put"
+        local_path = ns.args[1]
+        target_spec, remote_path = ns.args[2].split(":", 1)
+        user, host = parse_target(target_spec)
+    elif ns.args[0] == "get" and len(ns.args) == 3:
+        mode = "get"
+        target_spec, remote_path = ns.args[1].split(":", 1)
+        local_path = ns.args[2]
+        user, host = parse_target(target_spec)
+    else:
+        user, host = parse_target(ns.args[0])
+        remote_cmd = " ".join(ns.args[1:]) if len(ns.args) > 1 else None
+        if remote_cmd:
+            mode = "exec"
+
+    client = EsshClient(host, ns.port)
+    try:
+        client.handshake(auto_accept=ns.accept_host)
+        if not client.authenticate(user, password=ns.password):
+            sys.exit(1)
+
+        if mode == "shell":
+            client.interactive_shell()
+        elif mode == "exec":
+            rc = client.exec_command(remote_cmd)
+            sys.exit(rc)
+        elif mode == "put":
+            client.scp_put(local_path, remote_path)
+        elif mode == "get":
+            client.scp_get(remote_path, local_path)
+    finally:
+        client.close()
+
+
+if __name__ == "__main__":
+    main()
