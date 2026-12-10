@@ -1,9 +1,13 @@
 #include "commands.h"
 #include "kernel.h"
 #include "vfs.h"
+#include "editor.h"
+#include "ecc.h"
+#include "epkg.h"
 
 #include <WiFi.h>
 #include <HTTPClient.h>
+#include <WiFiClientSecure.h>
 #include <Wire.h>
 #include <time.h>
 #include <lwip/inet.h>
@@ -884,16 +888,38 @@ static int cmd_ping(Shell& sh, int argc, char* argv[]) {
 }
 
 static int cmd_curl(Shell& sh, int argc, char* argv[]) {
-    if (argc < 2) { sh.io()->writeLine("usage: curl <http://url> [-o file]"); return 1; }
+    if (argc < 2) { sh.io()->writeLine("usage: curl <http(s)://url> [-o file]"); return 1; }
     const char* url = argv[1];
     const char* outFile = nullptr;
     for (int i = 2; i < argc - 1; i++) {
         if (strcmp(argv[i], "-o") == 0) outFile = argv[i + 1];
     }
 
+    if (outFile) {
+        char path[SHELL_MAX_PATH];
+        VFS::normalizePath(sh.cwd(), outFile, path, sizeof(path));
+        if (epkgDownloadToFile(url, path, sh.io())) {
+            size_t sz = 0;
+            vfs.stat(path, &sz);
+            sh.io()->printf("Saved %u bytes to %s\r\n", (unsigned)sz, path);
+            return 0;
+        }
+        return 1;
+    }
+
     HTTPClient http;
     http.setTimeout(8000);
-    if (!http.begin(url)) {
+    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    WiFiClientSecure* sec = nullptr;
+    bool ok = false;
+    if (strncmp(url, "https://", 8) == 0) {
+        sec = new WiFiClientSecure();
+        if (sec) { sec->setInsecure(); ok = http.begin(*sec, url); }
+    } else {
+        ok = http.begin(url);
+    }
+    if (!ok) {
+        if (sec) delete sec;
         sh.io()->writeLine("curl: invalid URL");
         return 1;
     }
@@ -901,24 +927,15 @@ static int cmd_curl(Shell& sh, int argc, char* argv[]) {
     if (code <= 0) {
         sh.io()->printf("curl: request failed (%s)\r\n", http.errorToString(code).c_str());
         http.end();
+        if (sec) delete sec;
         return 1;
     }
     String body = http.getString();
     http.end();
+    if (sec) delete sec;
 
-    if (outFile) {
-        char path[SHELL_MAX_PATH];
-        VFS::normalizePath(sh.cwd(), outFile, path, sizeof(path));
-        if (vfs.writeFile(path, (const uint8_t*)body.c_str(), body.length(), false)) {
-            sh.io()->printf("HTTP %d -> saved %u bytes to %s\r\n", code, (unsigned)body.length(), path);
-        } else {
-            sh.io()->printf("curl: failed to write %s\r\n", path);
-            return 1;
-        }
-    } else {
-        printNormalizedNewlines(sh.io(), body);
-        if (!body.endsWith("\n")) sh.io()->writeStr("\r\n");
-    }
+    printNormalizedNewlines(sh.io(), body);
+    if (!body.endsWith("\n")) sh.io()->writeStr("\r\n");
     return (code >= 200 && code < 400) ? 0 : 1;
 }
 
@@ -996,6 +1013,50 @@ static int cmd_sysinfo(Shell& sh, int, char*[]) {
     return 0;
 }
 
+static int cmd_vi(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: vi <file>"); return 1; }
+    char path[SHELL_MAX_PATH];
+    VFS::normalizePath(sh.cwd(), argv[1], path, sizeof(path));
+    return runViEditor(sh, path);
+}
+
+static int cmd_ecc(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: ecc <source.c> [-o <out_bin>]"); return 1; }
+    char srcPath[SHELL_MAX_PATH];
+    VFS::normalizePath(sh.cwd(), argv[1], srcPath, sizeof(srcPath));
+
+    char outPath[SHELL_MAX_PATH];
+    if (argc >= 4 && strcmp(argv[2], "-o") == 0) {
+        VFS::normalizePath(sh.cwd(), argv[3], outPath, sizeof(outPath));
+    } else {
+        // Default output: /bin/<stem>
+        const char* base = strrchr(srcPath, '/');
+        base = base ? (base + 1) : srcPath;
+        char stem[40];
+        strncpy(stem, base, sizeof(stem) - 1);
+        stem[sizeof(stem) - 1] = '\0';
+        char* dot = strrchr(stem, '.');
+        if (dot) *dot = '\0';
+        snprintf(outPath, sizeof(outPath), "/bin/%s", stem);
+    }
+    return eccCompileFile(sh, srcPath, outPath);
+}
+
+static int cmd_run(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: run <file.epx | file.c>"); return 1; }
+    char path[SHELL_MAX_PATH];
+    VFS::normalizePath(sh.cwd(), argv[1], path, sizeof(path));
+    if (eccIsBinary(path)) {
+        return eccRunFile(sh, path);
+    }
+    // Compile .c on the fly to /tmp/_run.epx and execute!
+    int rc = eccCompileFile(sh, path, "/tmp/_run.epx");
+    if (rc != 0) return rc;
+    rc = eccRunFile(sh, "/tmp/_run.epx");
+    vfs.remove("/tmp/_run.epx", false);
+    return rc;
+}
+
 static int cmd_help(Shell& sh, int, char*[]);
 
 // ---------------- Command Registry ----------------
@@ -1005,13 +1066,15 @@ static const CommandSpec kCommands[] = {
     {"cd",       "Change directory",                cmd_cd},
     {"clear",    "Clear terminal screen",           cmd_clear},
     {"cp",       "Copy file",                       cmd_cp},
-    {"curl",     "HTTP GET request",                cmd_curl},
+    {"curl",     "HTTP/HTTPS GET request",          cmd_curl},
     {"date",     "Show system date/time",           cmd_date},
     {"df",       "Show filesystem disk usage",      cmd_df},
     {"dmesg",    "Show kernel log ring buffer",     cmd_dmesg},
+    {"ecc",      "Mini-C bytecode compiler",        cmd_ecc},
     {"echo",     "Print text to stdout",            cmd_echo},
-    {"edit",     "Mini interactive text editor",    cmd_edit},
+    {"edit",     "Simple line text editor",         cmd_edit},
     {"env",      "Show environment variables",      cmd_env},
+    {"epkg",     "Lightweight package manager",     cmd_epkg},
     {"exit",     "Close shell session",             cmd_exit},
     {"export",   "Set environment variable",        cmd_export},
     {"free",     "Show RAM usage (-h)",             cmd_free},
@@ -1038,6 +1101,7 @@ static const CommandSpec kCommands[] = {
     {"pwd",      "Print working directory",         cmd_pwd},
     {"reboot",   "Reboot ESP32",                    cmd_reboot},
     {"rm",       "Remove file/dir (-r)",            cmd_rm},
+    {"run",      "Run .epx binary or .c program",   cmd_run},
     {"sh",       "Execute a shell script",          cmd_sh},
     {"sleep",    "Sleep N seconds",                 cmd_sleep},
     {"sysinfo",  "Detailed hardware & RAM info",    cmd_sysinfo},
@@ -1047,6 +1111,7 @@ static const CommandSpec kCommands[] = {
     {"uname",    "System name & kernel info (-a)",  cmd_uname},
     {"unset",    "Delete environment variable",     cmd_unset},
     {"uptime",   "Show system uptime",              cmd_uptime},
+    {"vi",       "Full-screen Gap-Buffer vi editor",cmd_vi},
     {"wc",       "Count lines/words/bytes (-l)",    cmd_wc},
     {"whoami",   "Print current user",              cmd_whoami},
     {"wifi",     "Manage Wi-Fi (scan/connect/ap)",  cmd_wifi},
@@ -1077,12 +1142,21 @@ int dispatchCommand(Shell& sh, int argc, char* argv[]) {
             return kCommands[i].fn(sh, argc, argv);
         }
     }
-    // Check if argv[0] is an executable script path (e.g. ./welcome.sh or /root/welcome.sh)
+    // Check explicit path (e.g. ./app or /root/welcome.sh)
     if (strchr(argv[0], '/')) {
         char path[SHELL_MAX_PATH];
         VFS::normalizePath(sh.cwd(), argv[0], path, sizeof(path));
         if (vfs.stat(path) == VfsEntryType::FILE) {
+            if (eccIsBinary(path)) return eccRunFile(sh, path);
             return sh.execScript(path);
+        }
+    } else {
+        // Check $PATH (/bin/<cmd>) for compiled EPX1 binaries or scripts!
+        char binPath[SHELL_MAX_PATH];
+        snprintf(binPath, sizeof(binPath), "/bin/%s", argv[0]);
+        if (vfs.stat(binPath) == VfsEntryType::FILE) {
+            if (eccIsBinary(binPath)) return eccRunFile(sh, binPath);
+            return sh.execScript(binPath);
         }
     }
     sh.io()->printf("sh: %s: command not found\r\n", argv[0]);

@@ -283,7 +283,9 @@ def run_serial_console(port: str, baud: int = 115200):
     ser = serial.Serial(port, baud, timeout=0)
     stdin_fd = sys.stdin.fileno()
     old_attrs = termios.tcgetattr(stdin_fd)
-    print(f"Connected to EspixOS serial console on {port} ({baud} baud). Press Ctrl+] to quit.\r\n")
+    print(f"Connected to EspixOS serial console on {port} ({baud} baud). Press Ctrl+] or Enter then ~. to quit.\r\n")
+    after_nl = True
+    pending_tilde = False
     try:
         tty.setraw(stdin_fd)
         while True:
@@ -296,7 +298,26 @@ def run_serial_console(port: str, baud: int = 115200):
                 ch = os.read(stdin_fd, 64)
                 if b"\x1d" in ch:  # Ctrl+]
                     break
-                ser.write(ch)
+                out = bytearray()
+                quit_now = False
+                for b in ch:
+                    if pending_tilde:
+                        pending_tilde = False
+                        if b == ord("."):
+                            quit_now = True
+                            break
+                        out.append(ord("~"))
+                        out.append(b)
+                        after_nl = b in (10, 13)
+                    elif after_nl and b == ord("~"):
+                        pending_tilde = True
+                    else:
+                        out.append(b)
+                        after_nl = b in (10, 13)
+                if out:
+                    ser.write(bytes(out))
+                if quit_now:
+                    break
     finally:
         termios.tcsetattr(stdin_fd, termios.TCSADRAIN, old_attrs)
         ser.close()

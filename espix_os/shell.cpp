@@ -158,7 +158,7 @@ void Shell::handleTabComplete(char* buf, size_t& len, size_t& cursor, size_t max
     String matchList;
 
     if (wordStart == 0) {
-        // Complete command name
+        // Complete built-in commands + executables in /bin
         for (size_t i = 0; i < getCommandCount(); i++) {
             const char* name = getCommandAt(i).name;
             if (strncmp(name, prefix, pLen) == 0) {
@@ -173,6 +173,19 @@ void Shell::handleTabComplete(char* buf, size_t& len, size_t& cursor, size_t max
                 matches++;
             }
         }
+        vfs.listDir("/bin", [&](const VfsEntry& ve) {
+            if (ve.type == VfsEntryType::FILE && strncmp(ve.name, prefix, pLen) == 0) {
+                if (matches == 0) match = ve.name;
+                else {
+                    size_t k = 0;
+                    while (k < match.length() && ve.name[k] && match[k] == ve.name[k]) k++;
+                    match = match.substring(0, k);
+                }
+                matchList += ve.name;
+                matchList += "*  ";
+                matches++;
+            }
+        });
     } else {
         // Complete path
         char dirPart[SHELL_MAX_PATH];

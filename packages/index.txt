@@ -1,0 +1,6 @@
+# EspixOS Package Index (pipe-delimited, zero-JSON overhead)
+# Format: name|version|type|description|file
+cube3d|1.0|c|1980s fixed-point 3D wireframe cube (120B framebuffer)|cube3d.c
+matrix|1.0|c|Green Matrix digital rain ANSI animation|matrix.c
+blink|1.0|c|Onboard GPIO2 LED blinker|blink.c
+sysmon|1.0|sh|Compact system, memory and Wi-Fi status script|sysmon.sh

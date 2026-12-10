@@ -261,7 +261,7 @@ int VFS::readProc(const char* absPath, uint8_t* buf, size_t maxLen) {
             (m == WIFI_AP) ? ip.c_str() : WiFi.gatewayIP().toString().c_str(),
             (m == WIFI_AP) ? "255.255.255.0" : WiFi.subnetMask().toString().c_str(),
             (m == WIFI_STA && WiFi.status() == WL_CONNECTED) ? WiFi.RSSI() : 0,
-            WiFi.macAddress().c_str(),
+            (m == WIFI_AP) ? WiFi.softAPmacAddress().c_str() : WiFi.macAddress().c_str(),
             ESSH_DEFAULT_PORT,
             kernel.activeSshSessions(), ESSH_MAX_SESSIONS);
     }

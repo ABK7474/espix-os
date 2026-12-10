@@ -8,14 +8,18 @@
 
 ## Öne Çıkan Özellikler
 
-- **Hızlı ve Çok Hafif:** `~0.6 sn` içinde açılır; klasik 520 KB SRAM'li (PSRAM'siz) bir ESP32 üzerinde Wi-Fi, mDNS, E-SSH sunucusu, LittleFS ve kabuk aynı anda çalışırken **~172 KB boş RAM** bırakır.
+- **Hızlı ve Çok Hafif (v0.2.0):** `~0.6 sn` içinde açılır; klasik 520 KB SRAM'li (PSRAM'siz) bir ESP32 üzerinde Wi-Fi, mDNS, E-SSH sunucusu, LittleFS ve kabuk aynı anda çalışırken **~172 KB boş RAM** bırakır. `vi`, `ecc` ve `epkg` yalnızca çalışırken bellek ayırır (**boşta 0 bayt RAM yükü**).
 - **Linux Mantığında Sanal Dosya Sistemi (VFS):**
   - `/` — Kalıcı **LittleFS** dosya sistemi (4 MB flash üzerinde `no_ota` bölüm şemasıyla **1.92 MB** alan): `/bin`, `/etc`, `/home`, `/root`, `/tmp`, `/var/log`.
   - `/proc` — Canlı çekirdek dosyaları: `cpuinfo`, `meminfo`, `tasks`, `uptime`, `version`, `net`, `dmesg`.
   - `/dev` — Donanım aygıt dosyaları: `/dev/led`, `/dev/gpio<N>`, `/dev/adc<N>`, `/dev/random` (donanımsal TRNG), `/dev/zero`, `/dev/null`.
 - **Etkileşimli Kabuk (Shell) ve Betik Desteği:**
   - ANSI renkli istem (`root@espix:/root#`), Tab tamamlama (komut + dosya yolu), komut geçmişi, satır düzenleme, borulama (`|`), yönlendirme (`>`, `>>`), zincirleme (`;`, `&&`, `||`), `$VAR` / `$?`, kabuk betikleri (`sh`), açılışta otomatik çalışan `/etc/init.rc` ve dahili `edit` metin düzenleyici.
-  - **49 Dahili Komut:** `ls`, `cd`, `pwd`, `cat`, `echo`, `touch`, `mkdir`, `rm`, `cp`, `mv`, `head`, `tail`, `grep`, `wc`, `hexdump`, `df`, `edit`, `uname`, `uptime`, `free`, `ps`, `top`, `dmesg`, `date`, `ntp`, `sleep`, `hostname`, `whoami`, `id`, `passwd`, `clear`, `history`, `env`, `export`, `unset`, `sh`, `wifi`, `ifconfig`, `ping`, `nslookup`, `curl`, `gpio`, `i2cscan`, `sysinfo`, `reboot`, `poweroff`, `help`, `exit`.
+  - **53 Dahili Komut:** `ls`, `cd`, `pwd`, `cat`, `echo`, `touch`, `mkdir`, `rm`, `cp`, `mv`, `head`, `tail`, `grep`, `wc`, `hexdump`, `df`, `vi`, `edit`, `ecc`, `run`, `epkg`, `uname`, `uptime`, `free`, `ps`, `top`, `dmesg`, `date`, `ntp`, `sleep`, `hostname`, `whoami`, `id`, `passwd`, `clear`, `history`, `env`, `export`, `unset`, `sh`, `wifi`, `ifconfig`, `ping`, `nslookup`, `curl`, `gpio`, `i2cscan`, `sysinfo`, `reboot`, `poweroff`, `help`, `exit`.
+- **1980'ler Tarzı Optimizasyonlu Geliştirme Araçları:**
+  - **`vi` (Gap-Buffer Tam Ekran Editör):** Satır başına dinamik bellek ayırmadan tek parça tamponda $O(1)$ düzenleme (`hjkl`, ok tuşları, `i/a/o`, `dd`, `:w`, `:q`, `:wq`, `Ctrl+S`).
+  - **`ecc` (Mini-C Bytecode Derleyici + Sanal Makine):** Tek geçişte 1-baytlık `EPX1` komutlarına derler (özyinelemeli Fibonacci **88 B**, sabit noktalı 3D dönen küp **1.263 B**!). `/bin/` içine derlenen programlar doğrudan Linux komutu gibi çalışır.
+  - **`epkg` (Ultra-Hafif Paket Yöneticisi):** JSON yükü olmadan düz metin depo indeksinden (`packages/index.txt`) paket arar, GitHub'dan HTTPS ile indirir, `.c` paketlerini ESP32 üzerinde derleyip `/bin/` içine kurar (`epkg update`, `epkg search`, `epkg install cube3d`, `epkg list`, `epkg remove`).
 - **Özel Ultra-Hafif Şifreli SSH Protokolü (E-SSH v1):**
   - Geçici **X25519** (Curve25519 ECDH) anahtar değişimi (Perfect Forward Secrecy).
   - Cihazın kalıcı parmak izine bağlı **HKDF-SHA256** anahtar türetme (`~/.espssh_known_hosts` ile TOFU doğrulaması).
@@ -74,7 +78,7 @@ make flash            # derler ve /dev/ttyUSB0 portuna yukler
 **1. USB Seri Konsol:**
 ```bash
 espssh --serial /dev/ttyUSB0
-# Seri konsoldan cikmak icin Ctrl+] tuslarina basin
+# Seri konsoldan cikmak icin Ctrl+] veya Enter ardindan ~. tuslarina basin
 ```
 
 Kabuk içinden ev Wi-Fi ağına kalıcı olarak bağlanmak için:
@@ -115,8 +119,12 @@ espix-os/
 │   ├── kernel.h / .cpp   # dmesg, /etc/shadow giris, host key, Wi-Fi
 │   ├── vfs.h / .cpp      # LittleFS + sanal /proc ve /dev
 │   ├── shell.h / .cpp    # Satir duzenleyici, Tab tamamlama, pipe/yonlendirme
-│   ├── commands.h / .cpp # 49 dahili Linux ve ESP32 komutu
+│   ├── commands.h / .cpp # 53 dahili Linux ve ESP32 komutu
+│   ├── editor.h / .cpp   # Gap-Buffer tam ekran vi editoru
+│   ├── ecc.h / .cpp      # Tek gecisli Mini-C derleyici ve EPX1 sanal makinesi
+│   ├── epkg.h / .cpp     # Ultra-hafif HTTPS paket yoneticisi
 │   └── essh.h / .cpp     # E-SSH v1 sifreli TCP sunucusu ve SCP
+├── packages/             # epkg paket deposu (cube3d.c, matrix.c, blink.c, sysmon.sh)
 ├── client/
 │   └── espssh            # Python 3 CLI istemcisi (SSH, SCP, seri konsol)
 ├── docs/
