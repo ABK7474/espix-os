@@ -70,7 +70,15 @@ void Kernel::initFilesystemLayout() {
         vfs.writeFile("/etc/hostname", (const uint8_t*)(ESPIX_DEFAULT_HOST "\n"), strlen(ESPIX_DEFAULT_HOST) + 1, false);
     }
 
-    if (!LittleFS.exists("/etc/motd")) {
+    bool writeDefaultMotd = !LittleFS.exists("/etc/motd");
+    if (!writeDefaultMotd) {
+        String curMotd = vfs.readFileString("/etc/motd");
+        // Auto-refresh stock ASCII banner when OS version is upgraded
+        if (curMotd.indexOf("|_|   v") >= 0 && curMotd.indexOf("v" ESPIX_VERSION) < 0) {
+            writeDefaultMotd = true;
+        }
+    }
+    if (writeDefaultMotd) {
         const char* motd =
             "\r\n"
             "\x1b[1;36m  _____            _       ___  ____  \r\n"
@@ -79,7 +87,7 @@ void Kernel::initFilesystemLayout() {
             " | |___\\__ \\ |_) || |>  <| |_| |___) |\r\n"
             " |_____|___/ .__/ |_/_/\\_\\\\___/|____/ \r\n"
             "           |_|   v" ESPIX_VERSION " (ESP32)\x1b[0m\r\n"
-            "Type 'help' for commands, 'cat /proc/meminfo' for RAM.\r\n\r\n";
+            "Type 'help' for commands, 'dash' for TUI, 'cat /proc/meminfo' for RAM.\r\n\r\n";
         vfs.writeFile("/etc/motd", (const uint8_t*)motd, strlen(motd), false);
     }
 
