@@ -3,6 +3,7 @@
 #include "vfs.h"
 #include "hw.h"
 #include "jobs.h"
+#include "cron.h"
 #include "tui.h"
 #include "editor.h"
 #include "ecc.h"
@@ -15,6 +16,7 @@
 #include <time.h>
 #include <lwip/inet.h>
 #include <lwip/netdb.h>
+#include <lwip/sockets.h>
 #include <ping/ping_sock.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -1130,6 +1132,239 @@ static int cmd_dash(Shell& sh, int, char*[]) {
     return runTuiDashboard(sh);
 }
 
+static int cmd_cron(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2 || strcmp(argv[1], "list") == 0) {
+        sh.io()->printf("Cron scheduler: %s (%d/%d jobs)\r\n",
+                        cronSched.isEnabled() ? "ON" : "OFF",
+                        cronSched.count(), MAX_CRON_JOBS);
+        const CronEntry* e = cronSched.entries();
+        int idx = 0;
+        for (int i = 0; i < MAX_CRON_JOBS; i++) {
+            if (e[i].used) {
+                sh.io()->printf("  [%d] every %lus: %s\r\n", ++idx, (unsigned long)e[i].intervalSec, e[i].cmd);
+            }
+        }
+        return 0;
+    }
+    if (strcmp(argv[1], "add") == 0 && argc >= 4) {
+        uint32_t sec = (uint32_t)atol(argv[2]);
+        String cmd;
+        for (int i = 3; i < argc; i++) { if (i > 3) cmd += " "; cmd += argv[i]; }
+        if (cronSched.add(sec, cmd.c_str())) {
+            sh.io()->printf("cron: added (every %lus): %s\r\n", (unsigned long)sec, cmd.c_str());
+            return 0;
+        }
+        sh.io()->writeLine("cron: add failed (full or invalid interval)");
+        return 1;
+    }
+    if (strcmp(argv[1], "del") == 0 && argc >= 3) {
+        if (cronSched.remove(atoi(argv[2]))) { sh.io()->writeLine("cron: removed"); return 0; }
+        sh.io()->writeLine("cron: invalid job index");
+        return 1;
+    }
+    if (strcmp(argv[1], "reload") == 0) { cronSched.reload(); sh.io()->writeLine("cron: reloaded /etc/crontab"); return 0; }
+    if (strcmp(argv[1], "on") == 0)  { cronSched.setEnabled(true);  sh.io()->writeLine("cron: ON");  return 0; }
+    if (strcmp(argv[1], "off") == 0) { cronSched.setEnabled(false); sh.io()->writeLine("cron: OFF"); return 0; }
+    sh.io()->writeLine("usage: cron [list|add <sec> <cmd...>|del <idx>|reload|on|off]");
+    return 1;
+}
+
+static int cmd_useradd(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: useradd <username> [password]"); return 1; }
+    if (strcmp(sh.user(), "root") != 0) { sh.io()->writeLine("useradd: permission denied (root only)"); return 1; }
+    const char* name = argv[1];
+    char pw[64];
+    if (argc >= 3) {
+        strncpy(pw, argv[2], sizeof(pw) - 1); pw[sizeof(pw) - 1] = '\0';
+    } else {
+        if (!sh.readMaskedLine("Password for new user: ", pw, sizeof(pw))) return 1;
+    }
+    if (strlen(pw) < 3) { sh.io()->writeLine("useradd: password too short (min 3)"); return 1; }
+    if (kernel.setUserPassword(name, pw)) {
+        sh.io()->printf("useradd: created user '%s' (home /home/%s)\r\n", name, name);
+        return 0;
+    }
+    sh.io()->writeLine("useradd: failed");
+    return 1;
+}
+
+static int cmd_userdel(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: userdel <username>"); return 1; }
+    if (strcmp(sh.user(), "root") != 0) { sh.io()->writeLine("userdel: permission denied (root only)"); return 1; }
+    if (kernel.deleteUser(argv[1])) {
+        sh.io()->printf("userdel: deleted user '%s'\r\n", argv[1]);
+        return 0;
+    }
+    sh.io()->printf("userdel: cannot delete '%s'\r\n", argv[1]);
+    return 1;
+}
+
+static int cmd_su(Shell& sh, int argc, char* argv[]) {
+    const char* target = (argc >= 2) ? argv[1] : "root";
+    UserRecord rec;
+    if (!kernel.findUser(target, rec)) {
+        sh.io()->printf("su: user '%s' does not exist\r\n", target);
+        return 1;
+    }
+    if (strcmp(sh.user(), "root") != 0) {
+        char pw[64];
+        if (!sh.readMaskedLine("Password: ", pw, sizeof(pw))) return 1;
+        if (!kernel.verifyPassword(target, pw)) {
+            sh.io()->writeLine("su: authentication failure");
+            return 1;
+        }
+    }
+    sh.setUser(rec.username, rec.home);
+    return 0;
+}
+
+static int cmd_watch(Shell& sh, int argc, char* argv[]) {
+    if (argc < 3) { sh.io()->writeLine("usage: watch <sec> <cmd...>"); return 1; }
+    float sec = atof(argv[1]);
+    if (sec < 0.2f) sec = 0.2f;
+    uint32_t ms = (uint32_t)(sec * 1000.0f);
+    String cmd;
+    for (int i = 2; i < argc; i++) { if (i > 2) cmd += " "; cmd += argv[i]; }
+
+    while (sh.rawIo()->isConnected()) {
+        sh.io()->writeStr("\x1b[2J\x1b[H");
+        sh.io()->printf("\x1b[1;36mEvery %.1fs: %s\x1b[0m  (q / Ctrl+C to stop)\r\n\r\n", sec, cmd.c_str());
+        sh.execLine(cmd.c_str());
+        uint32_t waited = 0;
+        while (waited < ms) {
+            uint32_t step = (ms - waited > 50) ? 50 : (ms - waited);
+            int c = sh.rawIo()->readByte(step);
+            if (c == 'q' || c == 'Q' || c == 0x03 || c == -2) return 0;
+            waited += step;
+        }
+    }
+    return 0;
+}
+
+static int cmd_scope(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: scope <pin> [adc|dig]"); return 1; }
+    if (!sh.rawIo()->isInteractive()) { sh.io()->writeLine("scope: requires interactive terminal"); return 1; }
+    int pin = atoi(argv[1]);
+    if (!hw::isSafePin(pin)) { sh.io()->writeLine("scope: invalid pin"); return 1; }
+    bool digitalMode = (argc >= 3 && strcmp(argv[2], "dig") == 0);
+
+    static constexpr int W = 60;
+    static constexpr int H = 12;
+    int samples[W];
+    sh.io()->writeStr("\x1b[2J");
+
+    while (sh.rawIo()->isConnected()) {
+        int vmin = 99999, vmax = 0, sum = 0;
+        for (int i = 0; i < W; i++) {
+            int v = digitalMode ? (digitalRead(pin) ? 3300 : 0) : hw::adcReadMv(pin);
+            samples[i] = v;
+            if (v < vmin) vmin = v;
+            if (v > vmax) vmax = v;
+            sum += v;
+            delayMicroseconds(digitalMode ? 200 : 400);
+        }
+        sh.io()->writeStr("\x1b[?25l\x1b[H");
+        sh.io()->printf("\x1b[1;36mEspixOS Scope\x1b[0m GPIO%d (%s)  min:%4dmV  avg:%4dmV  max:%4dmV  (q:quit)\r\n",
+                        pin, digitalMode ? "DIG" : "ADC", vmin, sum / W, vmax);
+        for (int r = H - 1; r >= 0; r--) {
+            int mvLbl = (r * 3300) / (H - 1);
+            sh.io()->printf("\x1b[90m%4d|\x1b[0m\x1b[1;32m", mvLbl);
+            for (int c = 0; c < W; c++) {
+                int y = (samples[c] * (H - 1)) / 3300;
+                if (y < 0) y = 0; if (y >= H) y = H - 1;
+                char ch = (y == r) ? (digitalMode ? '_' : '*') : ' ';
+                sh.io()->writeBytes((const uint8_t*)&ch, 1);
+            }
+            sh.io()->writeStr("\x1b[0m\x1b[K\r\n");
+        }
+        sh.io()->writeStr("    \x1b[90m+------------------------------------------------------------\x1b[0m\x1b[K");
+
+        for (int i = 0; i < 4; i++) {
+            int k = sh.rawIo()->readByte(40);
+            if (k == 'q' || k == 'Q' || k == 0x03 || k == -2) {
+                sh.io()->writeStr("\x1b[?25h\r\n");
+                return 0;
+            }
+        }
+    }
+    sh.io()->writeStr("\x1b[?25h\r\n");
+    return 0;
+}
+
+static int cmd_wol(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) { sh.io()->writeLine("usage: wol <AA:BB:CC:DD:EE:FF>"); return 1; }
+    unsigned int m[6];
+    if (sscanf(argv[1], "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) != 6) {
+        sh.io()->writeLine("wol: invalid MAC format (expected AA:BB:CC:DD:EE:FF)");
+        return 1;
+    }
+    uint8_t pkt[102];
+    memset(pkt, 0xFF, 6);
+    for (int i = 0; i < 16; i++) {
+        for (int j = 0; j < 6; j++) pkt[6 + i * 6 + j] = (uint8_t)(m[j] & 0xFF);
+    }
+    int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (fd < 0) { sh.io()->writeLine("wol: socket failed"); return 1; }
+    int bcast = 1;
+    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &bcast, sizeof(bcast));
+    struct sockaddr_in dst{};
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(9);
+    dst.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+    int r = sendto(fd, pkt, sizeof(pkt), 0, (struct sockaddr*)&dst, sizeof(dst));
+    close(fd);
+    if (r == (int)sizeof(pkt)) {
+        sh.io()->printf("Wake-on-LAN magic packet sent to %s\r\n", argv[1]);
+        return 0;
+    }
+    sh.io()->writeLine("wol: broadcast failed");
+    return 1;
+}
+
+static int cmd_nc(Shell& sh, int argc, char* argv[]) {
+    if (argc < 3) { sh.io()->writeLine("usage: nc <host> <port>"); return 1; }
+    IPAddress ip;
+    if (!WiFi.hostByName(argv[1], ip)) {
+        sh.io()->printf("nc: cannot resolve '%s'\r\n", argv[1]);
+        return 1;
+    }
+    int port = atoi(argv[2]);
+    int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fd < 0) { sh.io()->writeLine("nc: socket failed"); return 1; }
+
+    struct sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    addr.sin_addr.s_addr = (uint32_t)ip;
+    if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        sh.io()->printf("nc: connect to %s:%d failed\r\n", ip.toString().c_str(), port);
+        return 1;
+    }
+    sh.io()->printf("Connected to %s:%d (Ctrl+C to close)\r\n", ip.toString().c_str(), port);
+
+    uint8_t rx[256];
+    while (sh.rawIo()->isConnected()) {
+        struct timeval tv{0, 20000};
+        fd_set rfds; FD_ZERO(&rfds); FD_SET(fd, &rfds);
+        if (select(fd + 1, &rfds, nullptr, nullptr, &tv) > 0) {
+            int n = recv(fd, rx, sizeof(rx), 0);
+            if (n <= 0) break;
+            sh.io()->writeBytes(rx, (size_t)n);
+        }
+        int c = sh.rawIo()->readByte(0);
+        if (c == 0x03 || c == -2) break;
+        if (c >= 0) {
+            uint8_t b = (uint8_t)c;
+            if (b == '\r') { send(fd, "\r\n", 2, 0); sh.io()->writeStr("\r\n"); }
+            else { send(fd, &b, 1, 0); sh.io()->writeBytes(&b, 1); }
+        }
+    }
+    close(fd);
+    sh.io()->writeLine("\r\nnc: closed");
+    return 0;
+}
+
 static int cmd_i2cscan(Shell& sh, int argc, char* argv[]) {
     int sda = (argc > 1) ? atoi(argv[1]) : 21;
     int scl = (argc > 2) ? atoi(argv[2]) : 22;
@@ -1207,6 +1442,7 @@ static const CommandSpec kCommands[] = {
     {"cd",       "Change directory",                cmd_cd},
     {"clear",    "Clear terminal screen",           cmd_clear},
     {"cp",       "Copy file",                       cmd_cp},
+    {"cron",     "Periodic task scheduler",         cmd_cron},
     {"curl",     "HTTP/HTTPS GET request",          cmd_curl},
     {"dash",     "Full-screen ANSI TUI dashboard",  cmd_dash},
     {"date",     "Show system date/time",           cmd_date},
@@ -1238,6 +1474,7 @@ static const CommandSpec kCommands[] = {
     {"ls",       "List directory (-l)",             cmd_ls},
     {"mkdir",    "Create directory",                cmd_mkdir},
     {"mv",       "Move/rename file",                cmd_mv},
+    {"nc",       "Mini TCP netcat client",          cmd_nc},
     {"nslookup", "DNS lookup",                      cmd_nslookup},
     {"ntp",      "Sync system clock via NTP",       cmd_ntp},
     {"passwd",   "Change user password",            cmd_passwd},
@@ -1249,8 +1486,10 @@ static const CommandSpec kCommands[] = {
     {"reboot",   "Reboot ESP32",                    cmd_reboot},
     {"rm",       "Remove file/dir (-r)",            cmd_rm},
     {"run",      "Run .epx binary or .c program",   cmd_run},
+    {"scope",    "Live ANSI oscilloscope on pin",   cmd_scope},
     {"sh",       "Execute a shell script",          cmd_sh},
     {"sleep",    "Sleep N seconds",                 cmd_sleep},
+    {"su",       "Switch active user",              cmd_su},
     {"sysinfo",  "Detailed hardware & RAM info",    cmd_sysinfo},
     {"tail",     "Last N lines of file/pipe",       cmd_tail},
     {"tone",     "Play PWM buzzer tone on pin",     cmd_tone},
@@ -1260,10 +1499,14 @@ static const CommandSpec kCommands[] = {
     {"uname",    "System name & kernel info (-a)",  cmd_uname},
     {"unset",    "Delete environment variable",     cmd_unset},
     {"uptime",   "Show system uptime",              cmd_uptime},
+    {"useradd",  "Create a new user (root only)",   cmd_useradd},
+    {"userdel",  "Delete a user (root only)",       cmd_userdel},
     {"vi",       "Full-screen Gap-Buffer vi editor",cmd_vi},
+    {"watch",    "Repeat command periodically",     cmd_watch},
     {"wc",       "Count lines/words/bytes (-l)",    cmd_wc},
     {"whoami",   "Print current user",              cmd_whoami},
     {"wifi",     "Manage Wi-Fi (scan/connect/ap)",  cmd_wifi},
+    {"wol",      "Send Wake-on-LAN magic packet",   cmd_wol},
 };
 
 static int cmd_help(Shell& sh, int, char*[]) {

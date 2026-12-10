@@ -8,21 +8,22 @@
 
 ## Öne Çıkan Özellikler
 
-- **Hızlı ve Çok Hafif (v0.3.0):** `~0.6 sn` içinde açılır; klasik 520 KB SRAM'li (PSRAM'siz) bir ESP32 üzerinde Wi-Fi, mDNS, E-SSH sunucusu, LittleFS ve kabuk aynı anda çalışırken **~168 KB boş RAM** bırakır. `dash`, `vi`, `ecc` ve `epkg` yalnızca çalışırken bellek ayırır (**boşta 0 bayt RAM yükü**).
+- **Hızlı ve Çok Hafif (v0.3.1):** `~0.6 sn` içinde açılır; klasik 520 KB SRAM'li (PSRAM'siz) bir ESP32 üzerinde Wi-Fi, mDNS, E-SSH sunucusu, LittleFS ve kabuk aynı anda çalışırken **~166 KB boş RAM** bırakır. `dash`, `vi`, `scope`, `ecc` ve `epkg` yalnızca çalışırken bellek ayırır (**boşta 0 bayt RAM yükü**).
 - **Linux Mantığında Sanal Dosya Sistemi (VFS):**
   - `/` — Kalıcı **LittleFS** dosya sistemi (4 MB flash üzerinde `no_ota` bölüm şemasıyla **1.92 MB** alan): `/bin`, `/etc`, `/home`, `/root`, `/tmp`, `/var/log`.
   - `/proc` — Canlı çekirdek dosyaları: `cpuinfo`, `meminfo`, `tasks`, `uptime`, `version`, `net`, `dmesg`.
   - `/dev` — Donanım aygıt dosyaları: `/dev/led`, `/dev/gpio<N>`, `/dev/pwm<N>`, `/dev/adc<N>`, `/dev/random` (TRNG), `/dev/zero`, `/dev/null`.
 - **Tam Ekran Terminal Arayüzü (`dash` / `tui` — 5.5 KB):** Canlı RAM/Flash çubukları, çift panelli dosya yöneticisi (`vi` aç, `ecc` derle, çalıştır) ve canlı GPIO/PWM/ADC/Arka Plan İş kontrol paneli.
-- **Gerçek Arka Plan Çoklu Görev (`komut &`, `jobs`, `kill` — 1.3 KB):** En fazla 4 eşzamanlı FreeRTOS arka plan görevi.
-- **Gelişmiş Donanım Katmanı (`hw` — 1.9 KB):** Donanım LEDC `pwm` / `tone`, canlı `i2c` (`init/scan/read/write`), eFuse kalibrasyonlu `adc_mv` ve gerçek `IRAM_ATTR` donanım kesmeleri (`irq`, `pulse_in`).
+- **Gerçek Arka Plan Çoklu Görev & Zamanlayıcı (`&`, `jobs`, `kill`, `cron`):** En fazla 4 eşzamanlı FreeRTOS arka plan görevi ve ekstra görev yığını harcamayan `/etc/crontab` periyodik zamanlayıcı (`1.9 KB`).
+- **Çoklu Kullanıcı & Parolasız ECDSA Giriş:** `useradd`, `userdel`, `su` komutları ve E-SSH v1 üzerinde asimetrik **ECDSA P-256** `~/.ssh/authorized_keys` desteği (`espssh --keygen`, `espssh --copy-id`).
+- **Gelişmiş Donanım Katmanı & Ağ Araçları (`hw`, `scope`, `watch`, `nc`, `wol`):** Donanım LEDC `pwm` / `tone`, canlı `i2c` (`init/scan/read/write`), eFuse kalibrasyonlu `adc_mv`, gerçek `IRAM_ATTR` donanım kesmeleri (`irq`, `pulse_in`), canlı ASCII osiloskop (`scope <pin>`), `watch`, mini TCP netcat (`nc`) ve Wake-on-LAN (`wol`).
 - **Etkileşimli Kabuk (Shell) ve Betik Desteği:**
   - ANSI renkli istem (`root@espix:/root#`), Tab tamamlama (komut + dosya yolu), komut geçmişi, satır düzenleme, borulama (`|`), yönlendirme (`>`, `>>`), zincirleme (`;`, `&&`, `||`), `$VAR` / `$?`, kabuk betikleri (`sh`), açılışta otomatik çalışan `/etc/init.rc` ve dahili `edit` metin düzenleyici.
-  - **61 Dahili Komut:** `ls`, `cd`, `pwd`, `cat`, `echo`, `touch`, `mkdir`, `rm`, `cp`, `mv`, `head`, `tail`, `grep`, `wc`, `hexdump`, `df`, `dash`, `tui`, `vi`, `edit`, `ecc`, `run`, `epkg`, `jobs`, `kill`, `uname`, `uptime`, `free`, `ps`, `top`, `dmesg`, `date`, `ntp`, `sleep`, `hostname`, `whoami`, `id`, `passwd`, `clear`, `history`, `env`, `export`, `unset`, `sh`, `wifi`, `ifconfig`, `ping`, `nslookup`, `curl`, `gpio`, `pwm`, `tone`, `i2c`, `i2cscan`, `irq`, `sysinfo`, `reboot`, `poweroff`, `help`, `exit`.
+  - **69 Dahili Komut:** `ls`, `cd`, `pwd`, `cat`, `echo`, `touch`, `mkdir`, `rm`, `cp`, `mv`, `head`, `tail`, `grep`, `wc`, `hexdump`, `df`, `dash`, `tui`, `vi`, `edit`, `ecc`, `run`, `epkg`, `jobs`, `kill`, `cron`, `useradd`, `userdel`, `su`, `scope`, `watch`, `nc`, `wol`, `uname`, `uptime`, `free`, `ps`, `top`, `dmesg`, `date`, `ntp`, `sleep`, `hostname`, `whoami`, `id`, `passwd`, `clear`, `history`, `env`, `export`, `unset`, `sh`, `wifi`, `ifconfig`, `ping`, `nslookup`, `curl`, `gpio`, `pwm`, `tone`, `i2c`, `i2cscan`, `irq`, `sysinfo`, `reboot`, `poweroff`, `help`, `exit`.
 - **1980'ler Tarzı Optimizasyonlu Geliştirme Araçları:**
   - **`vi` (Gap-Buffer Tam Ekran Editör):** Satır başına dinamik bellek ayırmadan tek parça tamponda $O(1)$ düzenleme (`hjkl`, ok tuşları, `i/a/o`, `dd`, `:w`, `:q`, `:wq`, `Ctrl+S`).
-  - **`ecc` v2 (Mini-C + `<stdio.h>` + `<stdlib.h>` + `EPX1` VM):** `#include`, `#define`, güvenli 4 KB VM arena içinde `malloc`/`calloc`/`free` + pointer (`int*`, `char*`), gerçek `printf`, `fopen`/`fread`/`fwrite`/`fputs`/`fclose`, `++`/`--` ve tüm donanım çağrıları (`pwm`, `i2c_*`, `adc_mv`, `irq_*`, `pulse_in`).
-  - **`epkg` (Ultra-Hafif Paket Yöneticisi):** JSON yükü olmadan düz metin depo indeksinden (`packages/index.txt`) paket arar, GitHub'dan HTTPS ile indirir, `.c` paketlerini ESP32 üzerinde derleyip `/bin/` içine kurar.
+  - **`ecc` v3 (Mini-C + `<stdio.h>` + `<stdlib.h>` + `struct` + `EPX1` VM):** `#include <...>`, `#include "dosya.h"`, `#define`, `struct` + `->` + `sizeof()`, güvenli 4 KB VM arena içinde `malloc`/`calloc`/`free` + pointer (`int*`, `char*`), gerçek `printf`, `fopen`/`fread`/`fwrite`/`fputs`/`fclose`, `++`/`--`, donanım çağrıları (`pwm`, `i2c_*`, `adc_mv`, `irq_*`, `pulse_in`) ve ağ çağrıları (`http_get`, `udp_send`).
+  - **`epkg` (Ultra-Hafif Paket Yöneticisi):** JSON yükü olmadan düz metin depo indeksinden (`packages/index.txt`) paket arar, GitHub'dan HTTPS ile indirir, `.c` paketlerini ESP32 üzerinde derleyip `/bin/` içine kurar (`cube3d`, `matrix`, `snake`, `pong`, `datalogger`, `blink`, `sysmon`).
 - **Özel Ultra-Hafif Şifreli SSH Protokolü (E-SSH v1):**
   - Geçici **X25519** (Curve25519 ECDH) anahtar değişimi (Perfect Forward Secrecy).
   - Cihazın kalıcı parmak izine bağlı **HKDF-SHA256** anahtar türetme (`~/.espssh_known_hosts` ile TOFU doğrulaması).
@@ -122,15 +123,16 @@ espix-os/
 │   ├── kernel.h / .cpp   # dmesg, /etc/shadow giris, host key, Wi-Fi
 │   ├── vfs.h / .cpp      # LittleFS + sanal /proc ve /dev
 │   ├── shell.h / .cpp    # Satir duzenleyici, Tab tamamlama, pipe/yonlendirme
-│   ├── commands.h / .cpp # 61 dahili Linux ve ESP32 komutu
+│   ├── commands.h / .cpp # 69 dahili Linux ve ESP32 komutu
 │   ├── hw.h / .cpp       # Donanim PWM, I2C, kalibrasyonlu ADC mV, IRAM IRQ
 │   ├── jobs.h / .cpp     # Arka plan coklu gorev yoneticisi (&, jobs, kill)
+│   ├── cron.h / .cpp     # /etc/crontab periyodik zamanlayici
 │   ├── tui.h / .cpp      # Tam ekran ANSI TUI kontrol paneli (dash/tui)
 │   ├── editor.h / .cpp   # Gap-Buffer tam ekran vi editoru
-│   ├── ecc.h / .cpp      # Mini-C + <stdio.h>/<stdlib.h> derleyici ve EPX1 VM
+│   ├── ecc.h / .cpp      # Mini-C + <stdio.h>/<stdlib.h>/struct/net VM
 │   ├── epkg.h / .cpp     # Ultra-hafif HTTPS paket yoneticisi
-│   └── essh.h / .cpp     # E-SSH v1 sifreli TCP sunucusu ve SCP
-├── packages/             # epkg paket deposu (cube3d.c, matrix.c, blink.c, sysmon.sh)
+│   └── essh.h / .cpp     # E-SSH v1 + ECDSA P-256 authorized_keys & SCP
+├── packages/             # epkg paket deposu (cube3d, matrix, snake, pong, datalogger...)
 ├── client/
 │   └── espssh            # Python 3 CLI istemcisi (SSH, SCP, seri konsol)
 ├── docs/

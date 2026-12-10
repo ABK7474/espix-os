@@ -9,6 +9,7 @@ enum EsshMsgType : uint8_t {
     MSG_AUTH_RESP   = 0x03,
     MSG_AUTH_OK     = 0x04,
     MSG_AUTH_FAIL   = 0x05,
+    MSG_AUTH_KEY_REQ = 0x06,
 
     MSG_OPEN_SHELL  = 0x10,
     MSG_EXEC        = 0x11,

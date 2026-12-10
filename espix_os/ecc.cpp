@@ -3,6 +3,10 @@
 #include "hw.h"
 
 #include <LittleFS.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <lwip/sockets.h>
+#include <lwip/inet.h>
 #include <esp_random.h>
 #include <esp_timer.h>
 #include <stdlib.h>
@@ -109,7 +113,10 @@ enum SysId : uint8_t {
     SYS_IRQ_DETACH,
     SYS_IRQ_COUNT,
     SYS_IRQ_WAIT,
-    SYS_PULSE_IN
+    SYS_PULSE_IN,
+    // v0.3.1 Network
+    SYS_HTTP_GET,
+    SYS_UDP_SEND
 };
 
 struct EpxHeader {
@@ -256,9 +263,9 @@ struct VmArena {
 
 enum TokType : uint8_t {
     TK_EOF = 0, TK_NUM, TK_STR, TK_IDENT,
-    TK_INT, TK_CHAR, TK_VOID, TK_IF, TK_ELSE, TK_WHILE, TK_FOR, TK_RETURN, TK_BREAK, TK_CONTINUE,
+    TK_INT, TK_CHAR, TK_VOID, TK_STRUCT, TK_SIZEOF, TK_IF, TK_ELSE, TK_WHILE, TK_FOR, TK_RETURN, TK_BREAK, TK_CONTINUE,
     TK_LPAREN, TK_RPAREN, TK_LBRACE, TK_RBRACE, TK_LBRACK, TK_RBRACK,
-    TK_SEMI, TK_COMMA,
+    TK_SEMI, TK_COMMA, TK_ARROW,
     TK_PLUS, TK_MINUS, TK_STAR, TK_SLASH, TK_PERCENT,
     TK_AMP, TK_PIPE, TK_CARET, TK_TILDE, TK_BANG,
     TK_SHL, TK_SHR, TK_AND, TK_OR,
@@ -267,16 +274,27 @@ enum TokType : uint8_t {
     TK_INC, TK_DEC
 };
 
+static constexpr int MAX_STRUCTS = 8;
+static constexpr int MAX_FIELDS  = 8;
+
+struct StructDef {
+    char name[20];
+    char fields[MAX_FIELDS][16];
+    uint8_t numFields;
+};
+
 struct Sym {
     char name[20];
     uint16_t addr;
-    uint16_t size;   // >0 = global array length
-    uint8_t  ptrSz;  // 0=scalar, 1=char*, 4=int*
+    uint16_t size;    // >0 = global array length
+    uint8_t  ptrSz;   // 0=scalar, 1=char*, 4=int*
+    int8_t   structId;// -1 or index into structs_[]
 };
 
 struct LocalSym {
     char name[20];
-    uint8_t ptrSz;   // 0=scalar, 1=char*, 4=int*
+    uint8_t ptrSz;    // 0=scalar, 1=char*, 4=int*
+    int8_t  structId; // -1 or index into structs_[]
 };
 
 struct FuncSym {
@@ -358,6 +376,9 @@ static const BuiltinDef kBuiltins[] = {
     {"irq_count",  SYS_IRQ_COUNT,  1},
     {"irq_wait",   SYS_IRQ_WAIT,   2},
     {"pulse_in",   SYS_PULSE_IN,   3},
+    // Network v0.3.1
+    {"http_get",   SYS_HTTP_GET,   3},
+    {"udp_send",   SYS_UDP_SEND,   4},
 };
 
 class EccCompiler {
@@ -380,9 +401,33 @@ public:
         for (int i = 0; i < 6; i++) emit8(OP_HALT);
 
         while (tok_ != TK_EOF && !err_) {
+            if (tok_ == TK_STRUCT) {
+                // Either struct definition: struct Foo { int a; int b; };
+                // OR global struct pointer: struct Foo *p;
+                nextTok();
+                if (tok_ != TK_IDENT) { error("expected struct name"); break; }
+                char sname[20];
+                strncpy(sname, tokStr_, sizeof(sname) - 1); sname[sizeof(sname) - 1] = '\0';
+                nextTok();
+                if (tok_ == TK_LBRACE) {
+                    parseStructDef(sname);
+                    continue;
+                }
+                int8_t sid = findStruct(sname);
+                if (sid < 0) { error("unknown struct type"); break; }
+                uint8_t ptrSz = 4;
+                if (tok_ == TK_STAR) nextTok();
+                if (tok_ != TK_IDENT) { error("expected identifier"); break; }
+                char name[20];
+                strncpy(name, tokStr_, sizeof(name) - 1); name[sizeof(name) - 1] = '\0';
+                nextTok();
+                parseGlobalVar(name, ptrSz, sid);
+                continue;
+            }
             uint8_t baseSz = 4;
-            if (!parseTypePrefix(baseSz)) {
-                error("expected type (int/char/void/FILE) at top level");
+            int8_t structId = -1;
+            if (!parseTypePrefix(baseSz, structId)) {
+                error("expected type (int/char/void/FILE/struct) at top level");
                 break;
             }
             uint8_t ptrSz = 0;
@@ -396,7 +441,7 @@ public:
             if (tok_ == TK_LPAREN) {
                 parseFunction(name);
             } else {
-                parseGlobalVar(name, ptrSz);
+                parseGlobalVar(name, ptrSz, structId);
             }
         }
         if (err_) return false;
@@ -577,6 +622,8 @@ private:
             if (strcmp(tokStr_, "int") == 0 || strcmp(tokStr_, "FILE") == 0) tok_ = TK_INT;
             else if (strcmp(tokStr_, "char") == 0) tok_ = TK_CHAR;
             else if (strcmp(tokStr_, "void") == 0) tok_ = TK_VOID;
+            else if (strcmp(tokStr_, "struct") == 0) tok_ = TK_STRUCT;
+            else if (strcmp(tokStr_, "sizeof") == 0) tok_ = TK_SIZEOF;
             else if (strcmp(tokStr_, "if") == 0) tok_ = TK_IF;
             else if (strcmp(tokStr_, "else") == 0) tok_ = TK_ELSE;
             else if (strcmp(tokStr_, "while") == 0) tok_ = TK_WHILE;
@@ -597,6 +644,7 @@ private:
         }
 
         char n = p_[1];
+        if (c == '-' && n == '>') { p_ += 2; tok_ = TK_ARROW; return; }
         if (c == '+' && n == '+') { p_ += 2; tok_ = TK_INC; return; }
         if (c == '-' && n == '-') { p_ += 2; tok_ = TK_DEC; return; }
         if (c == '=' && n == '=') { p_ += 2; tok_ = TK_EQ; return; }
@@ -646,13 +694,60 @@ private:
     }
 
     bool isTypeTok() const {
-        return tok_ == TK_INT || tok_ == TK_CHAR || tok_ == TK_VOID;
+        return tok_ == TK_INT || tok_ == TK_CHAR || tok_ == TK_VOID || tok_ == TK_STRUCT;
     }
 
-    bool parseTypePrefix(uint8_t& baseSz) {
-        if (tok_ == TK_INT) { baseSz = 4; nextTok(); return true; }
+    int8_t findStruct(const char* name) const {
+        for (int i = 0; i < numStructs_; i++)
+            if (strcmp(structs_[i].name, name) == 0) return (int8_t)i;
+        return -1;
+    }
+
+    int findFieldOffset(int8_t sid, const char* fname) const {
+        if (sid < 0 || sid >= numStructs_) return -1;
+        for (int i = 0; i < structs_[sid].numFields; i++) {
+            if (strcmp(structs_[sid].fields[i], fname) == 0) return i * 4;
+        }
+        return -1;
+    }
+
+    void parseStructDef(const char* name) {
+        if (numStructs_ >= MAX_STRUCTS) { error("too many structs (max 8)"); return; }
+        StructDef& sd = structs_[numStructs_++];
+        memset(&sd, 0, sizeof(sd));
+        strncpy(sd.name, name, sizeof(sd.name) - 1);
+        nextTok(); // consume '{'
+        while (tok_ != TK_RBRACE && tok_ != TK_EOF && !err_) {
+            uint8_t bsz = 4; int8_t dummy = -1;
+            if (!parseTypePrefix(bsz, dummy)) { error("expected field type"); return; }
+            if (tok_ == TK_STAR) nextTok();
+            if (tok_ != TK_IDENT) { error("expected field name"); return; }
+            if (sd.numFields < MAX_FIELDS) {
+                strncpy(sd.fields[sd.numFields], tokStr_, 15);
+                sd.fields[sd.numFields][15] = '\0';
+                sd.numFields++;
+            }
+            nextTok();
+            expect(TK_SEMI, "expected ';' after struct field");
+        }
+        expect(TK_RBRACE, "expected '}'");
+        if (tok_ == TK_SEMI) nextTok();
+    }
+
+    bool parseTypePrefix(uint8_t& baseSz, int8_t& structId) {
+        structId = -1;
+        if (tok_ == TK_INT)  { baseSz = 4; nextTok(); return true; }
         if (tok_ == TK_CHAR) { baseSz = 1; nextTok(); return true; }
         if (tok_ == TK_VOID) { baseSz = 4; nextTok(); return true; }
+        if (tok_ == TK_STRUCT) {
+            nextTok();
+            if (tok_ != TK_IDENT) { error("expected struct name"); return false; }
+            structId = findStruct(tokStr_);
+            if (structId < 0) { error("unknown struct type"); return false; }
+            baseSz = 4;
+            nextTok();
+            return true;
+        }
         return false;
     }
 
@@ -672,7 +767,7 @@ private:
         return -1;
     }
 
-    void parseGlobalVar(const char* name, uint8_t ptrSz) {
+    void parseGlobalVar(const char* name, uint8_t ptrSz, int8_t structId = -1) {
         if (numGlobalSyms_ >= MAX_SYMS) { error("too many globals"); return; }
         uint16_t sz = 0;
         if (tok_ == TK_LBRACK) {
@@ -689,6 +784,7 @@ private:
         globals_[numGlobalSyms_].addr = nextGlobal_;
         globals_[numGlobalSyms_].size = sz;
         globals_[numGlobalSyms_].ptrSz = ptrSz;
+        globals_[numGlobalSyms_].structId = structId;
         numGlobalSyms_++;
         nextGlobal_ += need;
         expect(TK_SEMI, "expected ';'");
@@ -706,8 +802,9 @@ private:
         nextTok(); // consume '('
         while (tok_ != TK_RPAREN && tok_ != TK_EOF && !err_) {
             uint8_t baseSz = 4;
-            if (!parseTypePrefix(baseSz)) { error("expected param type"); return; }
-            if (baseSz == 4 && tok_ == TK_RPAREN) break; // f(void)
+            int8_t sid = -1;
+            if (!parseTypePrefix(baseSz, sid)) { error("expected param type"); return; }
+            if (baseSz == 4 && sid < 0 && tok_ == TK_RPAREN) break; // f(void)
             uint8_t ptrSz = 0;
             if (tok_ == TK_STAR) { ptrSz = baseSz; nextTok(); }
             if (tok_ != TK_IDENT) { error("expected param name"); return; }
@@ -715,6 +812,7 @@ private:
             strncpy(locals_[numLocals_].name, tokStr_, 19);
             locals_[numLocals_].name[19] = '\0';
             locals_[numLocals_].ptrSz = ptrSz;
+            locals_[numLocals_].structId = sid;
             numLocals_++;
             funcs_[fidx].nargs++;
             nextTok();
@@ -741,7 +839,8 @@ private:
         }
         if (isTypeTok()) {
             uint8_t baseSz = 4;
-            parseTypePrefix(baseSz);
+            int8_t sid = -1;
+            parseTypePrefix(baseSz, sid);
             while (!err_) {
                 uint8_t ptrSz = 0;
                 if (tok_ == TK_STAR) { ptrSz = baseSz; nextTok(); }
@@ -751,6 +850,7 @@ private:
                 strncpy(locals_[idx].name, tokStr_, 19);
                 locals_[idx].name[19] = '\0';
                 locals_[idx].ptrSz = ptrSz;
+                locals_[idx].structId = sid;
                 nextTok();
                 if (tok_ == TK_ASSIGN) {
                     nextTok();
@@ -997,12 +1097,34 @@ private:
             emit8(OP_PUSH_STR); emit16(off);
             return;
         }
+        if (tok_ == TK_SIZEOF) {
+            nextTok();
+            expect(TK_LPAREN, "expected '(' after sizeof");
+            int32_t sz = 4;
+            if (tok_ == TK_CHAR) { sz = 1; nextTok(); }
+            else if (tok_ == TK_INT) { sz = 4; nextTok(); }
+            else if (tok_ == TK_STRUCT) {
+                nextTok();
+                int8_t sid = (tok_ == TK_IDENT) ? findStruct(tokStr_) : -1;
+                if (sid < 0) { error("unknown struct in sizeof"); return; }
+                sz = (int32_t)structs_[sid].numFields * 4;
+                nextTok();
+            } else if (tok_ == TK_IDENT) {
+                int8_t sid = findStruct(tokStr_);
+                if (sid >= 0) sz = (int32_t)structs_[sid].numFields * 4;
+                nextTok();
+            }
+            if (tok_ == TK_STAR) { sz = 4; nextTok(); }
+            expect(TK_RPAREN, "expected ')' after sizeof");
+            emit8(OP_PUSH8); emit8((uint8_t)sz);
+            return;
+        }
         if (tok_ == TK_LPAREN) {
             nextTok();
-            // Support simple C casts like (int*)malloc(...) or (char*)malloc(...)
+            // Support simple C casts like (int*)malloc(...) or (struct Point*)malloc(...)
             if (isTypeTok()) {
-                uint8_t bsz = 4;
-                parseTypePrefix(bsz);
+                uint8_t bsz = 4; int8_t dummy = -1;
+                parseTypePrefix(bsz, dummy);
                 while (tok_ == TK_STAR) nextTok();
                 expect(TK_RPAREN, "expected ')' after cast");
                 parseUnary();
@@ -1070,6 +1192,40 @@ private:
                 emit16(funcs_[fidx].pc);
                 emit8(funcs_[fidx].nargs);
                 emit8(funcs_[fidx].nlocals);
+                return;
+            }
+
+            // Struct pointer field access: p->field or p->field = val / +=
+            if (tok_ == TK_ARROW) {
+                int lidx = findLocal(name);
+                int gidx = (lidx < 0) ? findGlobal(name) : -1;
+                int8_t sid = (lidx >= 0) ? locals_[lidx].structId : (gidx >= 0 ? globals_[gidx].structId : -1);
+                if (sid < 0) { error("-> used on non-struct pointer"); return; }
+                nextTok();
+                if (tok_ != TK_IDENT) { error("expected field name after '->'"); return; }
+                int off = findFieldOffset(sid, tokStr_);
+                if (off < 0) { error("unknown struct field"); return; }
+                nextTok();
+
+                // Push field address = base + off
+                if (lidx >= 0) { emit8(OP_LOAD_L); emit8((uint8_t)lidx); }
+                else           { emit8(OP_LOAD_G); emit16(globals_[gidx].addr); }
+                if (off > 0) { emit8(OP_PUSH8); emit8((uint8_t)off); emit8(OP_ADD); }
+
+                if (tok_ == TK_ASSIGN) {
+                    nextTok();
+                    parseExpr();
+                    emit8(OP_POKE32);
+                } else if (tok_ == TK_PLUSEQ || tok_ == TK_MINUSEQ || tok_ == TK_STAREQ || tok_ == TK_SLASHEQ) {
+                    TokType at = tok_; nextTok();
+                    emit8(OP_DUP);
+                    emit8(OP_PEEK32);
+                    parseExpr();
+                    emitCompoundOp(at);
+                    emit8(OP_POKE32);
+                } else {
+                    emit8(OP_PEEK32);
+                }
                 return;
             }
 
@@ -1184,10 +1340,13 @@ private:
     LocalSym locals_[MAX_LOCALS];
     int      numLocals_ = 0;
 
-    MacroDef macros_[MAX_MACROS];
-    int      numMacros_ = 0;
+    MacroDef  macros_[MAX_MACROS];
+    int       numMacros_ = 0;
 
-    LoopCtx  loops_[6];
+    StructDef structs_[MAX_STRUCTS];
+    int       numStructs_ = 0;
+
+    LoopCtx   loops_[6];
     int      loopDepth_ = 0;
 };
 
@@ -1244,13 +1403,58 @@ bool eccIsBinary(const char* absPath) {
     return memcmp(hdr, "EPX1", 4) == 0;
 }
 
+static String preprocessLocalIncludes(const char* srcAbsPath, const String& src, int depth = 0) {
+    if (depth > 2) return src;
+    String baseDir = "/";
+    const char* slash = strrchr(srcAbsPath, '/');
+    if (slash && slash > srcAbsPath) {
+        baseDir = String(srcAbsPath).substring(0, (int)(slash - srcAbsPath));
+    }
+
+    String out;
+    out.reserve(src.length() + 128);
+    int pos = 0;
+    while (pos < (int)src.length()) {
+        int nl = src.indexOf('\n', pos);
+        String line = (nl < 0) ? src.substring(pos) : src.substring(pos, nl);
+        String trimmed = line;
+        trimmed.trim();
+        if (trimmed.startsWith("#include \"")) {
+            int q1 = trimmed.indexOf('"');
+            int q2 = trimmed.indexOf('"', q1 + 1);
+            if (q1 >= 0 && q2 > q1) {
+                String incName = trimmed.substring(q1 + 1, q2);
+                char incPath[SHELL_MAX_PATH];
+                VFS::normalizePath(baseDir.c_str(), incName.c_str(), incPath, sizeof(incPath));
+                bool ok = false;
+                String incSrc = vfs.readFileString(incPath, &ok);
+                if (!ok) {
+                    snprintf(incPath, sizeof(incPath), "/include/%s", incName.c_str());
+                    incSrc = vfs.readFileString(incPath, &ok);
+                }
+                if (ok && out.length() + incSrc.length() < 16384) {
+                    out += preprocessLocalIncludes(incPath, incSrc, depth + 1);
+                    out += "\n";
+                }
+            }
+        } else {
+            out += line;
+            out += "\n";
+        }
+        if (nl < 0) break;
+        pos = nl + 1;
+    }
+    return out;
+}
+
 int eccCompileFile(Shell& sh, const char* srcAbsPath, const char* outAbsPath) {
     bool ok = false;
-    String src = vfs.readFileString(srcAbsPath, &ok);
+    String rawSrc = vfs.readFileString(srcAbsPath, &ok);
     if (!ok) {
         sh.io()->printf("ecc: cannot read '%s'\r\n", srcAbsPath);
         return 1;
     }
+    String src = preprocessLocalIncludes(srcAbsPath, rawSrc, 0);
 
     EccCompiler* comp = new EccCompiler(src.c_str(), sh.io());
     if (!comp) { sh.io()->writeLine("ecc: out of memory"); return 1; }
@@ -1666,6 +1870,52 @@ int eccRunFile(Shell& sh, const char* epxAbsPath) {
                     case SYS_IRQ_COUNT:  { push((int32_t)hw::irqCount(pop())); break; }
                     case SYS_IRQ_WAIT:   { int32_t t = pop(), pin = pop(); push(hw::irqWait(pin, (uint32_t)t)); break; }
                     case SYS_PULSE_IN:   { int32_t t = pop(), lv = pop(), pin = pop(); push((int32_t)hw::pulseInUs(pin, lv, (uint32_t)t)); break; }
+                    case SYS_HTTP_GET: {
+                        int32_t maxL = pop(), bufP = pop(), urlP = pop();
+                        const char* url = arena.cstr(urlP);
+                        if (maxL <= 1 || bufP < arena.heapStart || bufP + maxL > VM_ARENA_SIZE) { push(-1); break; }
+                        HTTPClient http;
+                        http.setTimeout(6000);
+                        http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+                        WiFiClientSecure* sec = nullptr;
+                        bool begun = false;
+                        if (strncmp(url, "https://", 8) == 0) {
+                            sec = new WiFiClientSecure();
+                            if (sec) { sec->setInsecure(); begun = http.begin(*sec, url); }
+                        } else {
+                            begun = http.begin(url);
+                        }
+                        int code = begun ? http.GET() : -1;
+                        if (code > 0) {
+                            String body = http.getString();
+                            int copyL = (int)body.length() < (maxL - 1) ? (int)body.length() : (maxL - 1);
+                            memcpy(arena.mem + bufP, body.c_str(), (size_t)copyL);
+                            arena.mem[bufP + copyL] = '\0';
+                        } else {
+                            arena.mem[bufP] = '\0';
+                        }
+                        if (begun) http.end();
+                        if (sec) delete sec;
+                        push(code);
+                        break;
+                    }
+                    case SYS_UDP_SEND: {
+                        int32_t len = pop(), bufP = pop(), port = pop(), ipP = pop();
+                        const char* ipStr = arena.cstr(ipP);
+                        if (len <= 0 || bufP < VM_STR_BASE || bufP + len > VM_ARENA_SIZE) { push(-1); break; }
+                        int sfd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+                        if (sfd < 0) { push(-1); break; }
+                        int bcast = 1;
+                        setsockopt(sfd, SOL_SOCKET, SO_BROADCAST, &bcast, sizeof(bcast));
+                        struct sockaddr_in dst{};
+                        dst.sin_family = AF_INET;
+                        dst.sin_port = htons((uint16_t)port);
+                        dst.sin_addr.s_addr = inet_addr(ipStr);
+                        int sent = sendto(sfd, arena.mem + bufP, (size_t)len, 0, (struct sockaddr*)&dst, sizeof(dst));
+                        close(sfd);
+                        push(sent);
+                        break;
+                    }
                     default: push(0); break;
                 }
                 break;

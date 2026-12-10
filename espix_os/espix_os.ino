@@ -3,6 +3,7 @@
 #include "vfs.h"
 #include "shell.h"
 #include "essh.h"
+#include "cron.h"
 
 #include <WiFi.h>
 #include <ESPmDNS.h>
@@ -55,6 +56,7 @@ void setup() {
     Serial.println("\r\n[boot] Starting " ESPIX_NAME " " ESPIX_VERSION "...");
 
     kernel.init();
+    cronSched.init();
     kernel.connectSavedWifi();
 
     if (MDNS.begin(kernel.getHostname())) {
@@ -73,6 +75,7 @@ void setup() {
 }
 
 void loop() {
-    // Idle monitor task (low power yield)
+    // Tick cron scheduler once per second (zero extra FreeRTOS task stack!)
+    cronSched.tick();
     vTaskDelay(pdMS_TO_TICKS(1000));
 }

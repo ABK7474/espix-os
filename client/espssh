@@ -23,17 +23,21 @@ import sys
 import termios
 import tty
 
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from cryptography.hazmat.primitives.serialization import (
+    Encoding, PublicFormat, PrivateFormat, NoEncryption, load_pem_private_key
+)
 
-MSG_AUTH_REQ    = 0x01
-MSG_AUTH_SALT   = 0x02
-MSG_AUTH_RESP   = 0x03
-MSG_AUTH_OK     = 0x04
-MSG_AUTH_FAIL   = 0x05
+MSG_AUTH_REQ     = 0x01
+MSG_AUTH_SALT    = 0x02
+MSG_AUTH_RESP    = 0x03
+MSG_AUTH_OK      = 0x04
+MSG_AUTH_FAIL    = 0x05
+MSG_AUTH_KEY_REQ = 0x06
 
 MSG_OPEN_SHELL  = 0x10
 MSG_EXEC        = 0x11
@@ -52,6 +56,24 @@ MSG_PONG        = 0x31
 
 MAX_FRAME_LEN   = 1024
 KNOWN_HOSTS     = os.path.expanduser("~/.espssh_known_hosts")
+DEFAULT_KEYFILE = os.path.expanduser("~/.espssh_id_ecdsa.pem")
+
+
+def generate_keypair(path: str = DEFAULT_KEYFILE) -> str:
+    priv = ec.generate_private_key(ec.SECP256R1())
+    pem = priv.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(pem)
+    pub65 = priv.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+    return pub65.hex()
+
+
+def load_keypair(path: str):
+    with open(path, "rb") as f:
+        priv = load_pem_private_key(f.read(), password=None)
+    pub65 = priv.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+    return priv, pub65
 
 
 def recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -169,7 +191,27 @@ class EsshClient:
         self.rx_seq += 1
         return msg_type, pt
 
-    def authenticate(self, user: str, password: str = None):
+    def authenticate_key(self, user: str, key_path: str) -> bool:
+        if not key_path or not os.path.exists(key_path):
+            return False
+        try:
+            priv, pub65 = load_keypair(key_path)
+        except Exception:
+            return False
+        u_bytes = user.encode("utf-8")
+        digest = hashlib.sha256(b"ESSH1-KEYAUTH" + self.auth_challenge + u_bytes).digest()
+        der_sig = priv.sign(digest, ec.ECDSA(utils.Prehashed(SHA256())))
+        r_val, s_val = utils.decode_dss_signature(der_sig)
+        sig64 = r_val.to_bytes(32, "big") + s_val.to_bytes(32, "big")
+        payload = bytes([len(u_bytes)]) + u_bytes + pub65 + sig64
+        self.send_frame(MSG_AUTH_KEY_REQ, payload)
+        t, _ = self.recv_frame()
+        return t == MSG_AUTH_OK
+
+    def authenticate(self, user: str, password: str = None, key_path: str = None):
+        if password is None and key_path:
+            if self.authenticate_key(user, key_path):
+                return True
         for _ in range(3):
             pw = password if password is not None else getpass.getpass(f"{user}@{self.host}'s password: ")
             self.send_frame(MSG_AUTH_REQ, user.encode("utf-8"))
@@ -344,11 +386,41 @@ def main():
     parser = argparse.ArgumentParser(description="EspixOS Encrypted SSH Client (E-SSH v1)")
     parser.add_argument("-p", "--port", type=int, default=22, help="E-SSH TCP port (default: 22)")
     parser.add_argument("-w", "--password", default=None, help="Password (non-interactive)")
+    parser.add_argument("-i", "--identity", default=DEFAULT_KEYFILE, help="ECDSA P-256 key file")
     parser.add_argument("-y", "--accept-host", action="store_true", help="Auto-accept new host fingerprint")
+    parser.add_argument("--keygen", action="store_true", help="Generate ECDSA P-256 keypair (~/.espssh_id_ecdsa.pem)")
+    parser.add_argument("--copy-id", metavar="USER@HOST", help="Install public key into remote authorized_keys")
     parser.add_argument("--serial", metavar="DEV", help="Open local serial console (e.g. /dev/ttyUSB0)")
     parser.add_argument("--baud", type=int, default=115200, help="Serial baud rate")
     parser.add_argument("args", nargs="*", help="[user@]host [cmd] | put <local> [user@]host:<remote> | get [user@]host:<remote> <local>")
     ns = parser.parse_args()
+
+    if ns.keygen:
+        pub_hex = generate_keypair(ns.identity)
+        print(f"Generated ECDSA P-256 keypair at {ns.identity}")
+        print(f"Public key (add to ~/.ssh/authorized_keys on EspixOS):\n{pub_hex}")
+        return
+
+    if ns.copy_id:
+        if not os.path.exists(ns.identity):
+            generate_keypair(ns.identity)
+        _, pub65 = load_keypair(ns.identity)
+        pub_hex = pub65.hex()
+        user, host = parse_target(ns.copy_id)
+        home = "/root" if user == "root" else f"/home/{user}"
+        cmd = f"mkdir {home}/.ssh; echo {pub_hex} >> {home}/.ssh/authorized_keys"
+        client = EsshClient(host, ns.port)
+        try:
+            client.handshake(auto_accept=ns.accept_host)
+            if not client.authenticate(user, password=ns.password, key_path=None):
+                sys.exit(1)
+            rc = client.exec_command(cmd)
+            if rc == 0:
+                print(f"Installed public key into {user}@{host}:{home}/.ssh/authorized_keys")
+            sys.exit(rc)
+        finally:
+            client.close()
+        return
 
     if ns.serial:
         run_serial_console(ns.serial, ns.baud)
@@ -378,7 +450,7 @@ def main():
     client = EsshClient(host, ns.port)
     try:
         client.handshake(auto_accept=ns.accept_host)
-        if not client.authenticate(user, password=ns.password):
+        if not client.authenticate(user, password=ns.password, key_path=ns.identity):
             sys.exit(1)
 
         if mode == "shell":

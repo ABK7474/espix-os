@@ -181,7 +181,8 @@ void Kernel::initHostKey() {
 }
 
 void Kernel::initDefaultShadow() {
-    if (!LittleFS.exists("/etc/shadow")) {
+    UserRecord rec;
+    if (!findUser(ESPIX_DEFAULT_USER, rec)) {
         setUserPassword(ESPIX_DEFAULT_USER, ESPIX_DEFAULT_PASS);
         log("auth", "Initialized /etc/shadow (default root password set)");
     }
@@ -345,9 +346,40 @@ bool Kernel::setUserPassword(const char* username, const char* newPassword) {
     if (!replaced) {
         uint16_t uid = (strcmp(username, "root") == 0) ? 0 : 1000;
         String home = (uid == 0) ? "/root" : (String("/home/") + username);
+        if (uid != 0 && !vfs.exists(home.c_str())) vfs.mkdir(home.c_str());
         out += String(username) + ":" + String(uid) + ":" + String(uid) + ":" + home + ":" + saltHex + ":" + hashHex + "\n";
     }
 
+    return vfs.writeFile("/etc/shadow", (const uint8_t*)out.c_str(), out.length(), false);
+}
+
+bool Kernel::deleteUser(const char* username) {
+    if (!username || !username[0] || strcmp(username, "root") == 0) return false;
+    char existing[1024] = {0};
+    int n = vfs.readFile("/etc/shadow", (uint8_t*)existing, sizeof(existing) - 1);
+    if (n <= 0) return false;
+    existing[n] = '\0';
+
+    String out;
+    bool found = false;
+    char* saveptr = nullptr;
+    char* line = strtok_r(existing, "\r\n", &saveptr);
+    while (line) {
+        char copy[192];
+        strncpy(copy, line, sizeof(copy) - 1);
+        copy[sizeof(copy) - 1] = '\0';
+        char* colon = strchr(copy, ':');
+        if (colon) {
+            *colon = '\0';
+            if (strcmp(copy, username) == 0) {
+                found = true;
+            } else {
+                out += String(line) + "\n";
+            }
+        }
+        line = strtok_r(nullptr, "\r\n", &saveptr);
+    }
+    if (!found) return false;
     return vfs.writeFile("/etc/shadow", (const uint8_t*)out.c_str(), out.length(), false);
 }
 

@@ -2,5 +2,8 @@
 # Format: name|version|type|description|file
 cube3d|1.0|c|1980s fixed-point 3D wireframe cube (120B framebuffer)|cube3d.c
 matrix|1.0|c|Green Matrix digital rain ANSI animation|matrix.c
+snake|1.0|c|Classic ANSI terminal Snake game (WASD)|snake.c
+pong|1.0|c|Retro ANSI Pong vs CPU (W/S)|pong.c
+datalogger|1.0|c|Calibrated ADC mV CSV logger using stdio.h|datalogger.c
 blink|1.0|c|Onboard GPIO2 LED blinker|blink.c
 sysmon|1.0|sh|Compact system, memory and Wi-Fi status script|sysmon.sh

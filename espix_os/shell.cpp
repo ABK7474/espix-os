@@ -60,6 +60,17 @@ void Shell::setCwd(const char* absPath) {
     setEnv("PWD", cwd_);
 }
 
+void Shell::setUser(const char* u, const char* homeDir) {
+    if (!u || !u[0]) return;
+    strncpy(user_, u, sizeof(user_) - 1);
+    user_[sizeof(user_) - 1] = '\0';
+    setEnv("USER", user_);
+    if (homeDir && homeDir[0]) {
+        setEnv("HOME", homeDir);
+        if (vfs.isDir(homeDir)) setCwd(homeDir);
+    }
+}
+
 const char* Shell::getEnv(const char* key) const {
     if (!key) return nullptr;
     for (int i = 0; i < SHELL_MAX_ENV; i++) {

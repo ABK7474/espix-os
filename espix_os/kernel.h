@@ -36,6 +36,7 @@ public:
     bool findUser(const char* username, UserRecord& rec);
     bool verifyPassword(const char* username, const char* password);
     bool setUserPassword(const char* username, const char* newPassword);
+    bool deleteUser(const char* username);
     void computeDeterministicDummySalt(const char* username, uint8_t outSalt[16]);
 
     // Wi-Fi configuration (/etc/wifi.conf)

@@ -60,6 +60,7 @@ public:
     const char* cwd() const { return cwd_; }
     void setCwd(const char* absPath);
     const char* user() const { return user_; }
+    void setUser(const char* u, const char* homeDir);
     const char* tty() const { return tty_; }
     int lastExitCode() const { return lastExit_; }
 

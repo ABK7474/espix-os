@@ -9,6 +9,7 @@
 #include <esp_random.h>
 #include <mbedtls/ecp.h>
 #include <mbedtls/ecdh.h>
+#include <mbedtls/ecdsa.h>
 #include <mbedtls/gcm.h>
 #include <mbedtls/hkdf.h>
 #include <mbedtls/md.h>
@@ -254,13 +255,86 @@ public:
         return 1;
     }
 
+    bool verifyEcdsaKeyAuth(const char* username, const uint8_t pub65[65], const uint8_t sig64[64]) {
+        UserRecord rec;
+        if (!kernel.findUser(username, rec)) return false;
+
+        char authPath[SHELL_MAX_PATH];
+        snprintf(authPath, sizeof(authPath), "%s/.ssh/authorized_keys", rec.home);
+        bool okRead = false;
+        String ak = vfs.readFileString(authPath, &okRead);
+        if (!okRead || ak.length() < 130) return false;
+
+        char pubHex[131];
+        Kernel::toHex(pub65, 65, pubHex);
+        ak.toLowerCase();
+        if (ak.indexOf(pubHex) < 0) return false;
+
+        // Compute digest = SHA256("ESSH1-KEYAUTH" || authChallenge_(24) || username)
+        uint8_t msg[13 + 24 + 24];
+        size_t ulen = strlen(username);
+        if (ulen > 23) return false;
+        memcpy(msg, "ESSH1-KEYAUTH", 13);
+        memcpy(msg + 13, authChallenge_, 24);
+        memcpy(msg + 37, username, ulen);
+        uint8_t digest[32];
+        Kernel::sha256(msg, 37 + ulen, digest);
+
+        mbedtls_ecp_group grp;
+        mbedtls_ecp_point Q;
+        mbedtls_mpi r, s;
+        mbedtls_ecp_group_init(&grp);
+        mbedtls_ecp_point_init(&Q);
+        mbedtls_mpi_init(&r);
+        mbedtls_mpi_init(&s);
+
+        bool verified = false;
+        do {
+            if (mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1) != 0) break;
+            if (mbedtls_ecp_point_read_binary(&grp, &Q, pub65, 65) != 0) break;
+            if (mbedtls_mpi_read_binary(&r, sig64, 32) != 0) break;
+            if (mbedtls_mpi_read_binary(&s, sig64 + 32, 32) != 0) break;
+            if (mbedtls_ecdsa_verify(&grp, digest, 32, &Q, &r, &s) == 0) verified = true;
+        } while (false);
+
+        mbedtls_mpi_free(&s);
+        mbedtls_mpi_free(&r);
+        mbedtls_ecp_point_free(&Q);
+        mbedtls_ecp_group_free(&grp);
+        return verified;
+    }
+
     bool authenticate(char* outUser, size_t outUserLen) {
-        for (int attempt = 0; attempt < 3; attempt++) {
+        for (int attempt = 0; attempt < 4; attempt++) {
             EsshMsgType t;
-            uint8_t buf[128];
+            uint8_t buf[192];
             size_t len = 0;
             int r = recvFrame(t, buf, sizeof(buf) - 1, len, 15000);
-            if (r <= 0 || t != MSG_AUTH_REQ || len == 0 || len >= 24) return false;
+            if (r <= 0) return false;
+
+            if (t == MSG_AUTH_KEY_REQ) {
+                if (len < 1 + 1 + 65 + 64) return false;
+                uint8_t ulen = buf[0];
+                if (ulen == 0 || ulen >= 24 || (size_t)(1 + ulen + 65 + 64) != len) return false;
+                char username[24];
+                memcpy(username, buf + 1, ulen);
+                username[ulen] = '\0';
+                const uint8_t* pub65 = buf + 1 + ulen;
+                const uint8_t* sig64 = pub65 + 65;
+
+                if (verifyEcdsaKeyAuth(username, pub65, sig64)) {
+                    strncpy(outUser, username, outUserLen - 1);
+                    outUser[outUserLen - 1] = '\0';
+                    const char* okMsg = "Authenticated (ECDSA key)";
+                    sendFrame(MSG_AUTH_OK, (const uint8_t*)okMsg, strlen(okMsg));
+                    return true;
+                }
+                const char* failMsg = "Key auth rejected";
+                sendFrame(MSG_AUTH_FAIL, (const uint8_t*)failMsg, strlen(failMsg));
+                continue;
+            }
+
+            if (t != MSG_AUTH_REQ || len == 0 || len >= 24) return false;
             buf[len] = '\0';
             char username[24];
             strncpy(username, (char*)buf, sizeof(username) - 1);
