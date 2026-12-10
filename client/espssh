@@ -280,7 +280,15 @@ class EsshClient:
 
 def run_serial_console(port: str, baud: int = 115200):
     import serial
-    ser = serial.Serial(port, baud, timeout=0)
+    ser = serial.Serial()
+    ser.port = port
+    ser.baudrate = baud
+    ser.timeout = 0
+    ser.dtr = False
+    ser.rts = False
+    ser.open()
+    ser.dtr = False
+    ser.rts = False
     stdin_fd = sys.stdin.fileno()
     old_attrs = termios.tcgetattr(stdin_fd)
     print(f"Connected to EspixOS serial console on {port} ({baud} baud). Press Ctrl+] or Enter then ~. to quit.\r\n")
