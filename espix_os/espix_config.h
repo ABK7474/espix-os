@@ -23,9 +23,16 @@
 #define SHELL_MAX_ENV       16
 #define SHELL_MAX_PATH      128
 
-// Kernel Ring Buffer (dmesg)
-#define DMESG_MAX_LINES     48
-#define DMESG_LINE_LEN      96
+// Feature Switches (set 0 to compile out for smaller Flash/RAM)
+#define ESPIX_ENABLE_VNC    1
+#define ESPIX_VNC_AUTOSTART 1
+#define ESPIX_ENABLE_ECC    1
+#define ESPIX_ENABLE_EPKG   1
+#define ESPIX_ENABLE_MDNS   1
+
+// Kernel Ring Buffer (dmesg: 24 x 80 = 1920 B static RAM)
+#define DMESG_MAX_LINES     24
+#define DMESG_LINE_LEN      80
 
 // Hardware Defaults
 #define ESPIX_LED_PIN       2

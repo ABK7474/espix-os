@@ -4,11 +4,16 @@
 #include "hw.h"
 #include "jobs.h"
 #include "cron.h"
-#include "tui.h"
+#if ESPIX_ENABLE_VNC
 #include "vnc.h"
+#endif
 #include "editor.h"
+#if ESPIX_ENABLE_ECC
 #include "ecc.h"
+#endif
+#if ESPIX_ENABLE_EPKG
 #include "epkg.h"
+#endif
 
 #include <WiFi.h>
 #include <HTTPClient.h>
@@ -419,73 +424,6 @@ static int cmd_df(Shell& sh, int, char*[]) {
                     (unsigned long)(avail / 1024), pct);
     sh.io()->writeLine("procfs            0KB      0KB      0KB   0% /proc");
     sh.io()->writeLine("devfs             0KB      0KB      0KB   0% /dev");
-    return 0;
-}
-
-static int cmd_edit(Shell& sh, int argc, char* argv[]) {
-    if (argc < 2) { sh.io()->writeLine("usage: edit <file>"); return 1; }
-    if (!sh.rawIo()->isInteractive()) { sh.io()->writeLine("edit: requires interactive terminal"); return 1; }
-
-    char path[SHELL_MAX_PATH];
-    VFS::normalizePath(sh.cwd(), argv[1], path, sizeof(path));
-
-    bool ok = false;
-    String content = vfs.readFileString(path, &ok);
-    sh.io()->printf("\x1b[1;36m--- Espix Mini Editor: %s ---\x1b[0m\r\n", path);
-    sh.io()->writeLine("Commands on a new line: .w (save), .q (quit), .wq (save&quit), .p (print), .c (clear), .d (delete last line)");
-    if (ok && content.length() > 0) {
-        sh.io()->writeLine("Current content:");
-        printNormalizedNewlines(sh.io(), content);
-    }
-
-    char line[SHELL_MAX_LINE];
-    while (sh.rawIo()->isConnected()) {
-        sh.io()->writeStr("> ");
-        size_t len = 0;
-        while (sh.rawIo()->isConnected()) {
-            int c = sh.rawIo()->readByte(100);
-            if (c == -1) continue;
-            if (c == -2) return 0;
-            if (c == '\r' || c == '\n') { sh.io()->writeStr("\r\n"); break; }
-            if (c == 0x03) { sh.io()->writeStr("^C\r\nAborted.\r\n"); return 0; }
-            if ((c == 0x7F || c == 0x08) && len > 0) { len--; sh.io()->writeStr("\b \b"); continue; }
-            if (c >= 32 && c < 127 && len < sizeof(line) - 1) {
-                line[len++] = (char)c;
-                uint8_t b = (uint8_t)c;
-                sh.io()->writeBytes(&b, 1);
-            }
-        }
-        line[len] = '\0';
-        if (strcmp(line, ".q") == 0) break;
-        if (strcmp(line, ".w") == 0 || strcmp(line, ".wq") == 0) {
-            if (vfs.writeFile(path, (const uint8_t*)content.c_str(), content.length(), false)) {
-                sh.io()->printf("Saved %u bytes to %s\r\n", (unsigned)content.length(), path);
-            } else {
-                sh.io()->printf("Error saving %s\r\n", path);
-            }
-            if (strcmp(line, ".wq") == 0) break;
-            continue;
-        }
-        if (strcmp(line, ".p") == 0) {
-            printNormalizedNewlines(sh.io(), content);
-            continue;
-        }
-        if (strcmp(line, ".c") == 0) {
-            content = "";
-            sh.io()->writeLine("(cleared)");
-            continue;
-        }
-        if (strcmp(line, ".d") == 0) {
-            if (content.endsWith("\n")) content.remove(content.length() - 1);
-            int idx = content.lastIndexOf('\n');
-            if (idx >= 0) content = content.substring(0, idx + 1);
-            else content = "";
-            sh.io()->writeLine("(last line deleted)");
-            continue;
-        }
-        content += line;
-        content += "\n";
-    }
     return 0;
 }
 
@@ -1129,10 +1067,7 @@ static int cmd_kill(Shell& sh, int argc, char* argv[]) {
     return 1;
 }
 
-static int cmd_dash(Shell& sh, int, char*[]) {
-    return runTuiDashboard(sh);
-}
-
+#if ESPIX_ENABLE_VNC
 static int cmd_vnc(Shell& sh, int argc, char* argv[]) {
     if (argc < 2 || strcmp(argv[1], "status") == 0) {
         sh.io()->printf("VNC Desktop (RFB 3.3, 400x240 16-col): %s on TCP :%u | Client: %s\r\n",
@@ -1158,6 +1093,7 @@ static int cmd_vnc(Shell& sh, int argc, char* argv[]) {
     sh.io()->writeLine("usage: vnc [status|start [port]|stop]");
     return 1;
 }
+#endif
 
 static int cmd_cron(Shell& sh, int argc, char* argv[]) {
     if (argc < 2 || strcmp(argv[1], "list") == 0) {
@@ -1318,36 +1254,6 @@ static int cmd_scope(Shell& sh, int argc, char* argv[]) {
     return 0;
 }
 
-static int cmd_wol(Shell& sh, int argc, char* argv[]) {
-    if (argc < 2) { sh.io()->writeLine("usage: wol <AA:BB:CC:DD:EE:FF>"); return 1; }
-    unsigned int m[6];
-    if (sscanf(argv[1], "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) != 6) {
-        sh.io()->writeLine("wol: invalid MAC format (expected AA:BB:CC:DD:EE:FF)");
-        return 1;
-    }
-    uint8_t pkt[102];
-    memset(pkt, 0xFF, 6);
-    for (int i = 0; i < 16; i++) {
-        for (int j = 0; j < 6; j++) pkt[6 + i * 6 + j] = (uint8_t)(m[j] & 0xFF);
-    }
-    int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (fd < 0) { sh.io()->writeLine("wol: socket failed"); return 1; }
-    int bcast = 1;
-    setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &bcast, sizeof(bcast));
-    struct sockaddr_in dst{};
-    dst.sin_family = AF_INET;
-    dst.sin_port = htons(9);
-    dst.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-    int r = sendto(fd, pkt, sizeof(pkt), 0, (struct sockaddr*)&dst, sizeof(dst));
-    close(fd);
-    if (r == (int)sizeof(pkt)) {
-        sh.io()->printf("Wake-on-LAN magic packet sent to %s\r\n", argv[1]);
-        return 0;
-    }
-    sh.io()->writeLine("wol: broadcast failed");
-    return 1;
-}
-
 static int cmd_nc(Shell& sh, int argc, char* argv[]) {
     if (argc < 3) { sh.io()->writeLine("usage: nc <host> <port>"); return 1; }
     IPAddress ip;
@@ -1392,23 +1298,6 @@ static int cmd_nc(Shell& sh, int argc, char* argv[]) {
     return 0;
 }
 
-static int cmd_i2cscan(Shell& sh, int argc, char* argv[]) {
-    int sda = (argc > 1) ? atoi(argv[1]) : 21;
-    int scl = (argc > 2) ? atoi(argv[2]) : 22;
-    Wire.begin(sda, scl);
-    sh.io()->printf("Scanning I2C (SDA=%d, SCL=%d)...\r\n", sda, scl);
-    int found = 0;
-    for (uint8_t addr = 1; addr < 127; addr++) {
-        Wire.beginTransmission(addr);
-        if (Wire.endTransmission() == 0) {
-            sh.io()->printf("  Found device at 0x%02X\r\n", addr);
-            found++;
-        }
-    }
-    if (found == 0) sh.io()->writeLine("No I2C devices found.");
-    return 0;
-}
-
 static int cmd_sysinfo(Shell& sh, int, char*[]) {
     printNormalizedNewlines(sh.io(), vfs.readFileString("/proc/cpuinfo"));
     sh.io()->writeStr("\r\n");
@@ -1423,6 +1312,7 @@ static int cmd_vi(Shell& sh, int argc, char* argv[]) {
     return runViEditor(sh, path);
 }
 
+#if ESPIX_ENABLE_ECC
 static int cmd_ecc(Shell& sh, int argc, char* argv[]) {
     if (argc < 2) { sh.io()->writeLine("usage: ecc <source.c> [-o <out_bin>]"); return 1; }
     char srcPath[SHELL_MAX_PATH];
@@ -1459,6 +1349,7 @@ static int cmd_run(Shell& sh, int argc, char* argv[]) {
     vfs.remove("/tmp/_run.epx", false);
     return rc;
 }
+#endif
 
 static int cmd_help(Shell& sh, int, char*[]);
 
@@ -1471,15 +1362,17 @@ static const CommandSpec kCommands[] = {
     {"cp",       "Copy file",                       cmd_cp},
     {"cron",     "Periodic task scheduler",         cmd_cron},
     {"curl",     "HTTP/HTTPS GET request",          cmd_curl},
-    {"dash",     "Full-screen ANSI TUI dashboard",  cmd_dash},
     {"date",     "Show system date/time",           cmd_date},
     {"df",       "Show filesystem disk usage",      cmd_df},
     {"dmesg",    "Show kernel log ring buffer",     cmd_dmesg},
+#if ESPIX_ENABLE_ECC
     {"ecc",      "Mini-C bytecode compiler",        cmd_ecc},
+#endif
     {"echo",     "Print text to stdout",            cmd_echo},
-    {"edit",     "Simple line text editor",         cmd_edit},
     {"env",      "Show environment variables",      cmd_env},
+#if ESPIX_ENABLE_EPKG
     {"epkg",     "Lightweight package manager",     cmd_epkg},
+#endif
     {"exit",     "Close shell session",             cmd_exit},
     {"export",   "Set environment variable",        cmd_export},
     {"free",     "Show RAM usage (-h)",             cmd_free},
@@ -1491,7 +1384,6 @@ static const CommandSpec kCommands[] = {
     {"history",  "Show command history",            cmd_history},
     {"hostname", "Get or set hostname",             cmd_hostname},
     {"i2c",      "I2C bus init/scan/read/write",    cmd_i2c},
-    {"i2cscan",  "Scan I2C bus for devices",        cmd_i2cscan},
     {"id",       "Show user/group IDs",             cmd_id},
     {"ifconfig", "Show network & E-SSH status",     cmd_ifconfig},
     {"ip",       "Alias for ifconfig",              cmd_ifconfig},
@@ -1512,7 +1404,9 @@ static const CommandSpec kCommands[] = {
     {"pwm",      "Hardware LEDC PWM control",       cmd_pwm},
     {"reboot",   "Reboot ESP32",                    cmd_reboot},
     {"rm",       "Remove file/dir (-r)",            cmd_rm},
+#if ESPIX_ENABLE_ECC
     {"run",      "Run .epx binary or .c program",   cmd_run},
+#endif
     {"scope",    "Live ANSI oscilloscope on pin",   cmd_scope},
     {"sh",       "Execute a shell script",          cmd_sh},
     {"sleep",    "Sleep N seconds",                 cmd_sleep},
@@ -1522,19 +1416,19 @@ static const CommandSpec kCommands[] = {
     {"tone",     "Play PWM buzzer tone on pin",     cmd_tone},
     {"top",      "Live task & RAM monitor",         cmd_top},
     {"touch",    "Create empty file",               cmd_touch},
-    {"tui",      "Alias for dash TUI dashboard",    cmd_dash},
     {"uname",    "System name & kernel info (-a)",  cmd_uname},
     {"unset",    "Delete environment variable",     cmd_unset},
     {"uptime",   "Show system uptime",              cmd_uptime},
     {"useradd",  "Create a new user (root only)",   cmd_useradd},
     {"userdel",  "Delete a user (root only)",       cmd_userdel},
     {"vi",       "Full-screen Gap-Buffer vi editor",cmd_vi},
+#if ESPIX_ENABLE_VNC
     {"vnc",      "Native RFB 3.3 VNC Desktop",      cmd_vnc},
+#endif
     {"watch",    "Repeat command periodically",     cmd_watch},
     {"wc",       "Count lines/words/bytes (-l)",    cmd_wc},
     {"whoami",   "Print current user",              cmd_whoami},
     {"wifi",     "Manage Wi-Fi (scan/connect/ap)",  cmd_wifi},
-    {"wol",      "Send Wake-on-LAN magic packet",   cmd_wol},
 };
 
 static int cmd_help(Shell& sh, int, char*[]) {
@@ -1567,7 +1461,9 @@ int dispatchCommand(Shell& sh, int argc, char* argv[]) {
         char path[SHELL_MAX_PATH];
         VFS::normalizePath(sh.cwd(), argv[0], path, sizeof(path));
         if (vfs.stat(path) == VfsEntryType::FILE) {
+#if ESPIX_ENABLE_ECC
             if (eccIsBinary(path)) return eccRunFile(sh, path);
+#endif
             return sh.execScript(path);
         }
     } else {
@@ -1575,7 +1471,9 @@ int dispatchCommand(Shell& sh, int argc, char* argv[]) {
         char binPath[SHELL_MAX_PATH];
         snprintf(binPath, sizeof(binPath), "/bin/%s", argv[0]);
         if (vfs.stat(binPath) == VfsEntryType::FILE) {
+#if ESPIX_ENABLE_ECC
             if (eccIsBinary(binPath)) return eccRunFile(sh, binPath);
+#endif
             return sh.execScript(binPath);
         }
     }

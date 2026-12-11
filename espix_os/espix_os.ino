@@ -3,11 +3,15 @@
 #include "vfs.h"
 #include "shell.h"
 #include "essh.h"
+#if ESPIX_ENABLE_VNC
 #include "vnc.h"
+#endif
 #include "cron.h"
 
 #include <WiFi.h>
+#if ESPIX_ENABLE_MDNS
 #include <ESPmDNS.h>
+#endif
 #include <memory>
 
 // Serial UART console adapter (ttyS0)
@@ -60,21 +64,27 @@ void setup() {
     cronSched.init();
     kernel.connectSavedWifi();
 
+#if ESPIX_ENABLE_MDNS
     if (MDNS.begin(kernel.getHostname())) {
         MDNS.addService("essh", "tcp", ESSH_DEFAULT_PORT);
+#if ESPIX_ENABLE_VNC
         MDNS.addService("rfb", "tcp", VNC_DEFAULT_PORT);
+#endif
         kernel.log("mdns", "Advertised %s.local", kernel.getHostname());
     }
+#endif
 
     esshServer.start(ESSH_DEFAULT_PORT);
+#if ESPIX_ENABLE_VNC && ESPIX_VNC_AUTOSTART
     vncServer.start(VNC_DEFAULT_PORT);
+#endif
 
     // Print brief boot summary to serial
     String dmesg = vfs.readFileString("/proc/dmesg");
     Serial.print(dmesg);
     Serial.println();
 
-    xTaskCreatePinnedToCore(serialShellTask, "ttyS0", 8192, nullptr, 1, nullptr, 1);
+    xTaskCreatePinnedToCore(serialShellTask, "ttyS0", 5120, nullptr, 1, nullptr, 1);
 }
 
 void loop() {

@@ -671,7 +671,7 @@ bool EsshServer::start(uint16_t port) {
     }
 
     running_ = true;
-    xTaskCreatePinnedToCore(acceptTask, "sshd", 4096, this, 2, nullptr, 0);
+    xTaskCreatePinnedToCore(acceptTask, "sshd", 3072, this, 2, nullptr, 0);
     kernel.log("essh", "E-SSH v1 server listening on TCP port %u (X25519+AES256-GCM)", port_);
     return true;
 }
