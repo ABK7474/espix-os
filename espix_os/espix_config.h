@@ -6,7 +6,7 @@
 
 // EspixOS Identity & Version
 #define ESPIX_NAME          "EspixOS"
-#define ESPIX_VERSION       "0.4.0"
+#define ESPIX_VERSION       "0.5.0"
 #define ESPIX_ARCH          "xtensa-esp32"
 #define ESPIX_DEFAULT_HOST  "espix"
 
@@ -24,6 +24,7 @@
 #define SHELL_MAX_PATH      128
 
 // Feature Switches (set 0 to compile out for smaller Flash/RAM)
+#define ESPIX_ENABLE_AI     1
 #define ESPIX_ENABLE_VNC    1
 #define ESPIX_VNC_AUTOSTART 1
 #define ESPIX_ENABLE_ECC    1

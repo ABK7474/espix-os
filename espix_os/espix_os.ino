@@ -84,7 +84,7 @@ void setup() {
     Serial.print(dmesg);
     Serial.println();
 
-    xTaskCreatePinnedToCore(serialShellTask, "ttyS0", 5120, nullptr, 1, nullptr, 1);
+    xTaskCreatePinnedToCore(serialShellTask, "ttyS0", 7168, nullptr, 1, nullptr, 1);
 }
 
 void loop() {

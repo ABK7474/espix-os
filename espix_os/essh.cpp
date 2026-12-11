@@ -196,10 +196,12 @@ public:
         uint8_t nonce[12];
         buildNonce(txIv_, txSeq_, nonce);
 
+        uint8_t dummy = 0;
+        const uint8_t* inPtr = (len > 0 && payload) ? payload : &dummy;
         uint8_t tag[16];
         if (mbedtls_gcm_crypt_and_tag(&txGcm_, MBEDTLS_GCM_ENCRYPT, len,
                                       nonce, 12, aad, sizeof(aad),
-                                      payload, txScratch_, 16, tag) != 0) {
+                                      inPtr, txScratch_, 16, tag) != 0) {
             alive_ = false;
             return false;
         }

@@ -59,7 +59,7 @@ void Kernel::init() {
 }
 
 void Kernel::initFilesystemLayout() {
-    const char* dirs[] = {"/bin", "/etc", "/home", "/root", "/tmp", "/var", "/var/log"};
+    const char* dirs[] = {"/bin", "/etc", "/home", "/lib", "/lib/ai", "/root", "/tmp", "/var", "/var/log"};
     for (const char* d : dirs) {
         if (!LittleFS.exists(d)) {
             LittleFS.mkdir(d);
@@ -88,7 +88,7 @@ void Kernel::initFilesystemLayout() {
             " | |___\\__ \\ |_) || |>  <| |_| |___) |\r\n"
             " |_____|___/ .__/ |_/_/\\_\\\\___/|____/ \r\n"
             "           |_|   v" ESPIX_VERSION " (ESP32)\x1b[0m\r\n"
-            "Type 'help' for commands, 'vnc' for GUI, 'cat /proc/meminfo' for RAM.\r\n\r\n";
+            "Type 'help' for commands, 'ai' for Edge-AI, 'vnc' for GUI.\r\n\r\n";
         vfs.writeFile("/etc/motd", (const uint8_t*)motd, strlen(motd), false);
     }
 

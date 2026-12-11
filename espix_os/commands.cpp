@@ -14,6 +14,9 @@
 #if ESPIX_ENABLE_EPKG
 #include "epkg.h"
 #endif
+#if ESPIX_ENABLE_AI
+#include "ai.h"
+#endif
 
 #include <WiFi.h>
 #include <HTTPClient.h>
@@ -1351,11 +1354,20 @@ static int cmd_run(Shell& sh, int argc, char* argv[]) {
 }
 #endif
 
+#if ESPIX_ENABLE_AI
+static int cmd_ai(Shell& sh, int argc, char* argv[]) {
+    return runAiCommand(sh, argc, argv);
+}
+#endif
+
 static int cmd_help(Shell& sh, int, char*[]);
 
 // ---------------- Command Registry ----------------
 
 static const CommandSpec kCommands[] = {
+#if ESPIX_ENABLE_AI
+    {"ai",       "Offline Edge-AI assistant (INT8)",cmd_ai},
+#endif
     {"cat",      "Print file contents",             cmd_cat},
     {"cd",       "Change directory",                cmd_cd},
     {"clear",    "Clear terminal screen",           cmd_clear},
