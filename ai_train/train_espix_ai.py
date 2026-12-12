@@ -321,12 +321,18 @@ def build_dataset(rng: random.Random):
             f"{pre()}led 0 yap{suf()}",
         ])))
 
-        # 2: LED_BLINK
+        # 2: LED_BLINK (Pin/LED blink & "ac kapa" / "acip kapat"!)
         add("LED_BLINK", jitter(rng.choice([
             f"{pre()}ledi {c} kere yakip sondur{suf()}", f"{pre()}ledi {c} kez yak sondur{suf()}",
             f"{pre()}ledi yanip sondur{suf()}", f"{pre()}led blink {c}{suf()}",
             f"{pre()}blink led {c} times{suf()}", f"{pre()}ledi {c} defa kirp{suf()}",
             f"{pre()}{p}. pini {c} kere yakip sondur{suf()}", f"{pre()}pin {p} blink {c}{suf()}",
+            f"{pre()}{p}. pini {c} kez acip kapat{suf()}", f"{pre()}{p}. pini {c} kere ac kapa{suf()}",
+            f"{pre()}{p}. pini {c} kez ac kapa{suf()}", f"{pre()}{p} yi {c} kez acip kapat{suf()}",
+            f"{pre()}{c} kez acip kapat{suf()}", f"{pre()}{c} kez ac kapa{suf()}",
+            f"{pre()}{c} kere acip kapat{suf()}", f"{pre()}{c} kere ac kapa{suf()}",
+            f"{pre()}onu {c} kez acip kapat{suf()}", f"{pre()}onu {c} kere ac kapa{suf()}",
+            f"{pre()}acip kapat {c} kez{suf()}", f"{pre()}ac kapa {c} kere{suf()}",
             f"{pre()}ledi {tm} arayla {c} kere yak{suf()}", f"{pre()}flasor yap {c} kere{suf()}",
             f"{pre()}ledi goz kirptir{suf()}", f"{pre()}{p} yi {c} kez kirp{suf()}",
         ])))
@@ -510,12 +516,22 @@ def build_dataset(rng: random.Random):
             f"{pre()}buton gelene kadar bekle pin {ip}{suf()}",
         ])))
 
-        # 19: PWM_FADE (Full DAC/PWM Voltage & Duty Ramp: "0 volttan baslayarak 3.3 volta kadar voltaj ver"!)
+        # 19: PWM_FADE (Full DAC/PWM Voltage & Duty Ramp!)
         add("PWM_FADE", jitter(rng.choice([
             f"{pre()}{p} ya {v1} volttan baslayarak {v2} volta kadar voltaj ver{suf()}",
             f"{pre()}{p}. pine {v1} volttan baslayarak {v2} volta kadar voltaj ver{suf()}",
             f"{pre()}{dp} ya {v1} volttan baslayarak {v2} volta kadar voltaj ver{suf()}",
             f"{pre()}{dp} ye {v1} volttan {v2} volta kadar voltaj ver{suf()}",
+            f"{pre()}{p}. pinde {tm} boyunca voltaj arttir{suf()}",
+            f"{pre()}{dp}. pinde {tm} boyunca voltaj arttir{suf()}",
+            f"{pre()}{p}. pinde {tm} boyunca voltaj arttir {v1} dan baslayarak{suf()}",
+            f"{pre()}{p}. pinde {tm} boyunca {v2} e kadar voltaj arttir{suf()}",
+            f"{pre()}{p}. pinde {tm} boyunca {v2} a kadar voltaj arttir{suf()}",
+            f"{pre()}{p}. pinde {tm} boyunca voltaji arttir{suf()}",
+            f"{pre()}{p}. pinde {tm} boyunca voltaj azalt{suf()}",
+            f"{pre()}{p}. pinde {tm} boyunca voltaji dusur{suf()}",
+            f"{pre()}{p}. pinde voltaj arttir{suf()}",
+            f"{pre()}{p}. pinde voltaj azalt{suf()}",
             f"{pre()}{p}. pini {v1} volttan {v2} volta kadar arttir{suf()}",
             f"{pre()}{p}. pini {v1} volttan {v2} volta kadar yukselt{suf()}",
             f"{pre()}{p}. pini {v1} volttan {v2} volta kadar dusur{suf()}",
@@ -680,9 +696,11 @@ def build_dataset(rng: random.Random):
             f"{pre()}tum dev pinlerini goster{suf()}", f"{pre()}hangi aygitlar bagli{suf()}",
         ])))
 
-        # 44: WAVE_GEN (True Analog DAC / PWM Signal Generator!)
+        # 44: WAVE_GEN (True Analog DAC / PWM Signal Generator with speed!)
         add("WAVE_GEN", jitter(rng.choice([
             f"{pre()}{dp} den sinus dalgasi uret{suf()}", f"{pre()}{dp} sinus dalgasi ver{suf()}",
+            f"{pre()}{dp}. pinde sinus dalgasi yap{suf()}", f"{pre()}{dp}. pinde sinus dalgasi uret ama cok yavas{suf()}",
+            f"{pre()}{dp}. pinde yavas sinus dalgasi uret{suf()}", f"{pre()}{dp}. pinde hizli sinus dalgasi uret{suf()}",
             f"{pre()}{dp} ucgen dalga uret{suf()}", f"{pre()}{dp} testere dalga ver{suf()}",
             f"{pre()}{p}. pinden kare dalga {f} uret{suf()}", f"{pre()}sinyal jeneratoru {dp} sinus{suf()}",
             f"{pre()}generate sine wave on {dp}{suf()}", f"{pre()}triangle wave on {dp}{suf()}",
@@ -907,18 +925,18 @@ def train_model():
     print(f"[4/4] Saved {out_path} ({fsize:,} bytes = {fsize/1024:.1f} KB) in {time.time()-t0:.1f}s")
 
     tests = [
+        "26. pinde sinus dalgasi uret ama cok yavas",
+        "26. pinde 5 saniye boyunca voltaj arttir 0 dan baslayarak",
+        "26. pinde 5 saniye boyunca voltaj arttir",
+        "26. pinde 5 saniye boyunca 3.3 e kadar voltaj arttir",
+        "10 kez ac kapa",
+        "5 kez acip kapat",
+        "26. pini 5 kez acip kapat",
+        "26. pine 3.3v ver 5 kez",
         "gpio26 ya 0 volttan baslayarak 3.3 volta kadar voltaj ver",
-        "26. pine 2v ver 5 saniye boyunca",
         "3.3v ver 3 saniye boyunca",
-        "25. pinden sinus dalgasi uret",
-        "4. pindeki servoyu 90 derece yap",
-        "ultrasonik mesafe olc trig 5 echo 18",
         "34. pini 5 saniye boyunca izle",
-        "vp voltaj olc",
-        "t0 dokunma oku",
-        "15. pine bagli butondan yanit gelmezse durdur",
-        "esp32 pinlerini goster",
-        "dev klasorunde ne var",
+        "4. pindeki servoyu 90 derece yap",
     ]
     print("\n=== Unseen Real-World Prompts (INT8 exact) ===")
     for txt in tests:
