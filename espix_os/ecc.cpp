@@ -116,7 +116,12 @@ enum SysId : uint8_t {
     SYS_PULSE_IN,
     // v0.3.1 Network
     SYS_HTTP_GET,
-    SYS_UDP_SEND
+    SYS_UDP_SEND,
+    // v0.4.4 DAC, Touch, Servo
+    SYS_DAC,
+    SYS_DAC_STOP,
+    SYS_TOUCH_READ,
+    SYS_SERVO
 };
 
 struct EpxHeader {
@@ -366,6 +371,10 @@ static const BuiltinDef kBuiltins[] = {
     // Hardware v0.3.0
     {"pwm",        SYS_PWM,        3},
     {"pwm_stop",   SYS_PWM_STOP,   1},
+    {"dac",        SYS_DAC,        2},
+    {"dac_stop",   SYS_DAC_STOP,   1},
+    {"touch_read", SYS_TOUCH_READ, 1},
+    {"servo",      SYS_SERVO,      2},
     {"tone",       SYS_TONE,       3},
     {"adc_mv",     SYS_ADC_MV,     1},
     {"i2c_init",   SYS_I2C_INIT,   2},
@@ -1850,6 +1859,10 @@ int eccRunFile(Shell& sh, const char* epxAbsPath) {
                     // ---- Hardware v0.3.0 ----
                     case SYS_PWM:        { int32_t fr = pop(), du = pop(), pin = pop(); push(hw::pwmSet(pin, (uint8_t)du, (uint32_t)fr) ? 1 : 0); break; }
                     case SYS_PWM_STOP:   { push(hw::pwmStop(pop()) ? 1 : 0); break; }
+                    case SYS_DAC:        { int32_t val = pop(), pin = pop(); push(hw::dacSet(pin, (uint8_t)val) ? 1 : 0); break; }
+                    case SYS_DAC_STOP:   { push(hw::dacStop(pop()) ? 1 : 0); break; }
+                    case SYS_TOUCH_READ: { push((int32_t)hw::touchReadPin(pop())); break; }
+                    case SYS_SERVO:      { int32_t deg = pop(), pin = pop(); push(hw::servoWrite(pin, deg) ? 1 : 0); break; }
                     case SYS_TONE:       { int32_t ms = pop(), fr = pop(), pin = pop(); push(hw::tonePlay(pin, (uint32_t)fr, (uint32_t)ms) ? 1 : 0); break; }
                     case SYS_I2C_INIT:   { int32_t scl = pop(), sda = pop(); push(hw::i2cInit(sda, scl) ? 1 : 0); break; }
                     case SYS_I2C_READ: {

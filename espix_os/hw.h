@@ -53,6 +53,9 @@ bool dacSet(int pin, uint8_t val);
 bool dacStop(int pin);
 int  dacGet(int pin); // 0..255 or -1 if not active
 
+// 50Hz Servo Motor Driver (0..180 deg via 12-bit LEDC 500..2500us pulse)
+bool servoWrite(int pin, int angleDeg);
+
 // Capacitive Touch Sensor (T0..T9)
 int  touchReadPin(int pin);
 

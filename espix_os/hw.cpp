@@ -98,6 +98,25 @@ int resolvePinName(const char* raw) {
     }
     w[n] = '\0';
 
+    // Strip common trailing Turkish case suffixes on pin names (e.g. gpio26ya, pin4e, d4u, dac1e)
+    if (n >= 3 && strncmp(w, "gpio", 4) == 0 && isdigit((unsigned char)w[4])) {
+        size_t j = 4;
+        while (j < n && isdigit((unsigned char)w[j])) j++;
+        w[j] = '\0'; n = j;
+    } else if (n >= 4 && strncmp(w, "pin", 3) == 0 && isdigit((unsigned char)w[3])) {
+        size_t j = 3;
+        while (j < n && isdigit((unsigned char)w[j])) j++;
+        w[j] = '\0'; n = j;
+    } else if (n >= 2 && w[0] == 'd' && isdigit((unsigned char)w[1])) {
+        size_t j = 1;
+        while (j < n && isdigit((unsigned char)w[j])) j++;
+        if (n - j <= 3) { w[j] = '\0'; n = j; }
+    } else if (n >= 4 && strncmp(w, "dac", 3) == 0 && isdigit((unsigned char)w[3])) {
+        size_t j = 3;
+        while (j < n && isdigit((unsigned char)w[j])) j++;
+        if (n - j <= 3) { w[j] = '\0'; n = j; }
+    }
+
     // Direct aliases on ESP32 silkscreen
     if (strcmp(w, "boot") == 0) return 0;
     if (strcmp(w, "tx0") == 0 || strcmp(w, "tx") == 0) return 1;
@@ -299,6 +318,25 @@ bool dacStop(int pin) {
 int dacGet(int pin) {
     if (pin != 25 && pin != 26) return -1;
     return sDacVal[pin == 25 ? 0 : 1];
+}
+
+// ---------------- 50Hz Servo Driver (12-bit LEDC) ----------------
+
+bool servoWrite(int pin, int angleDeg) {
+    if (!isSafeOutputPin(pin)) return false;
+    if (pin == 25 || pin == 26) dacStop(pin);
+    if (angleDeg < 0) angleDeg = 0;
+    if (angleDeg > 180) angleDeg = 180;
+    // Clear any 8-bit PWM slot on this pin first
+    for (int i = 0; i < MAX_PWM_SLOTS; i++) {
+        if (sPwm[i].pin == pin) { sPwm[i].pin = -1; sPwm[i].duty = 0; sPwm[i].freq = 0; }
+    }
+    ledcDetach((uint8_t)pin);
+    if (!ledcAttach((uint8_t)pin, 50, 12)) return false;
+    // 500us (102/4096) -> 0 deg, 2500us (512/4096) -> 180 deg at 50Hz (20000us)
+    uint32_t duty12 = 102 + (uint32_t)((angleDeg * 410) / 180);
+    ledcWrite((uint8_t)pin, duty12);
+    return true;
 }
 
 // ---------------- Capacitive Touch (T0..T9) ----------------

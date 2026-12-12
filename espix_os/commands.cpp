@@ -1028,6 +1028,23 @@ static int cmd_tsense(Shell& sh, int argc, char* argv[]) {
     return 0;
 }
 
+static int cmd_servo(Shell& sh, int argc, char* argv[]) {
+    if (argc < 3) {
+        sh.io()->writeLine("usage: servo <pin> <0..180 deg>");
+        return 1;
+    }
+    int pin = hw::resolvePinName(argv[1]);
+    if (pin < 0) pin = atoi(argv[1]);
+    int deg = atoi(argv[2]);
+    if (deg < 0) deg = 0; if (deg > 180) deg = 180;
+    if (hw::servoWrite(pin, deg)) {
+        sh.io()->printf("Servo GPIO%d -> %d deg (50Hz)\r\n", pin, deg);
+        return 0;
+    }
+    sh.io()->writeLine("servo: failed (check output pin)");
+    return 1;
+}
+
 static int cmd_pinout(Shell& sh, int argc, char* argv[]) {
     int filter = -1;
     if (argc >= 2) {
@@ -1500,6 +1517,7 @@ static const CommandSpec kCommands[] = {
     {"run",      "Run .epx binary or .c program",   cmd_run},
 #endif
     {"scope",    "Live ANSI oscilloscope on pin",   cmd_scope},
+    {"servo",    "50Hz servo motor (0..180 deg)",   cmd_servo},
     {"sh",       "Execute a shell script",          cmd_sh},
     {"sleep",    "Sleep N seconds",                 cmd_sleep},
     {"su",       "Switch active user",              cmd_su},

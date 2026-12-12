@@ -17,9 +17,9 @@ static const char* AI_MODEL_PATH = "/lib/ai/model.bin";
 static const char* AI_RULES_PATH = "/etc/ai_rules.conf";
 
 static constexpr uint16_t AI_FEAT_DIM    = 4096;
-static constexpr uint16_t AI_H1          = 160;
-static constexpr uint16_t AI_H2          = 80;
-static constexpr uint16_t AI_NUM_CLASSES = 44;
+static constexpr uint16_t AI_H1          = 192;
+static constexpr uint16_t AI_H2          = 96;
+static constexpr uint16_t AI_NUM_CLASSES = 48;
 static constexpr int      AI_MAX_STEPS   = 12;
 
 // Must match INTENTS order in ai_train/train_espix_ai.py EXACTLY!
@@ -68,6 +68,10 @@ enum AiIntent : uint8_t {
     AI_TOUCH_READ,
     AI_PIN_INFO,
     AI_DEV_LIST,
+    AI_WAVE_GEN,
+    AI_SERVO_SET,
+    AI_PULSE_MEASURE,
+    AI_PIN_MONITOR,
 };
 
 static const char* kIntentNames[AI_NUM_CLASSES] = {
@@ -78,7 +82,7 @@ static const char* kIntentNames[AI_NUM_CLASSES] = {
     "SYS_TASKS", "SYS_INFO", "SYS_UPTIME", "SYS_DMESG", "SYS_REBOOT", "SYS_SLEEP",
     "NET_STATUS", "NET_SCAN", "NET_PING", "NET_NTP", "VNC_STATUS", "VNC_START",
     "VNC_STOP", "FS_LIST", "CRON_JOBS", "GREET_HELP", "DAC_SET", "TOUCH_READ",
-    "PIN_INFO", "DEV_LIST",
+    "PIN_INFO", "DEV_LIST", "WAVE_GEN", "SERVO_SET", "PULSE_MEASURE", "PIN_MONITOR",
 };
 
 struct __attribute__((packed)) EaiHeader {
@@ -104,10 +108,13 @@ struct AiSlots {
     int   pin;
     int   secondPin;
     float volts;
+    float volts2;
     int   pct;
+    int   pct2;
     int   freqHz;
     int   durMs;
     int   count;
+    int   degrees;
     char  host[48];
 };
 
@@ -117,6 +124,9 @@ enum StepKind : uint8_t {
     STEP_BLINK,
     STEP_TOGGLE,
     STEP_FADE,
+    STEP_WAVE,
+    STEP_PULSE,
+    STEP_MONITOR,
     STEP_COND_PIN,
     STEP_COND_ADC,
     STEP_WAIT_PIN,
@@ -137,14 +147,16 @@ struct PlanStep {
     uint8_t    intent;
     uint8_t    confPct;
     bool       dangerous;
+    bool       useDac;       // true for GPIO25/26 true analog DAC
     bool       expectHigh;   // for COND_PIN / WAIT_PIN
     bool       checkAbove;   // for COND_ADC (true: >= threshold, false: <= threshold)
     bool       fadeUp;       // for PWM_FADE
     CondAction condAct;
     int        pin;          // primary or sensor pin
-    int        targetPin;    // target pin for conditional action
-    int        arg1;         // durMs / count / thresholdMv / freq
-    int        arg2;         // blinkMs / timeoutMs / duty
+    int        targetPin;    // target pin for conditional / echo pin for HC-SR04
+    int        arg1;         // durMs / count / thresholdMv / freq / waveType / degrees
+    int        arg2;         // blinkMs / timeoutMs / duty / dacVal / startVal
+    int        arg3;         // endVal for ramp
     char       cmd[112];
     char       desc[120];
 };
@@ -361,16 +373,17 @@ static void extractFeatures(AiWorkspace& ws, const char* input) {
         if (strncmp(w, "pin", 3) == 0 && wl > 3 && isdigit((unsigned char)w[3])) {
             pushCanon("pin"); pushCanon("__num__"); continue;
         }
-        if (w[0] == 'd' && wl >= 2 && wl <= 3 && isNumStr(w + 1, wl - 1)) {
-            pushCanon("pin"); pushCanon("__num__"); continue;
+        if (w[0] == 'd' && wl >= 2 && isdigit((unsigned char)w[1])) {
+            size_t j = 1;
+            while (j < wl && isdigit((unsigned char)w[j])) j++;
+            if (wl - j <= 3) { pushCanon("pin"); pushCanon("__num__"); continue; }
         }
         if (strcmp(w, "vp") == 0 || strcmp(w, "svp") == 0 || strcmp(w, "vn") == 0 || strcmp(w, "svn") == 0 ||
             strcmp(w, "rx2") == 0 || strcmp(w, "tx2") == 0 || strcmp(w, "sda") == 0 || strcmp(w, "scl") == 0 ||
             strcmp(w, "mosi") == 0 || strcmp(w, "miso") == 0 || strcmp(w, "sck") == 0) {
             pushCanon("pin"); pushCanon(w); continue;
         }
-        if (strcmp(w, "dac1") == 0 || strcmp(w, "dac2") == 0 ||
-            strcmp(w, "dac25") == 0 || strcmp(w, "dac26") == 0) {
+        if (strncmp(w, "dac", 3) == 0 && wl >= 4 && isdigit((unsigned char)w[3])) {
             pushCanon("dac"); pushCanon("__num__"); continue;
         }
         if ((w[0] == 't' && wl == 2 && isdigit((unsigned char)w[1])) ||
@@ -411,7 +424,8 @@ static void extractFeatures(AiWorkspace& ws, const char* input) {
             const char* rest = w + j;
             if (*rest == '\0') { pushCanon("__num__"); continue; }
             if (strcmp(rest, "v") == 0 || strcmp(rest, "mv") == 0 ||
-                strcmp(rest, "volt") == 0 || strcmp(rest, "voltu") == 0 || strcmp(rest, "volta") == 0) {
+                strcmp(rest, "volt") == 0 || strcmp(rest, "voltu") == 0 || strcmp(rest, "volta") == 0 ||
+                strcmp(rest, "volttan") == 0 || strcmp(rest, "voltdan") == 0) {
                 pushCanon("__volt__"); continue;
             }
             if (strcmp(rest, "hz") == 0 || strcmp(rest, "khz") == 0) {
@@ -638,16 +652,27 @@ static void extractSlots(const AiWorkspace& ws, const char* rawClause, AiSlots& 
     sl.pin = -1;
     sl.secondPin = -1;
     sl.volts = -1.0f;
+    sl.volts2 = -1.0f;
     sl.pct = -1;
+    sl.pct2 = -1;
     sl.freqHz = -1;
     sl.durMs = -1;
     sl.count = -1;
+    sl.degrees = -1;
     sl.host[0] = '\0';
 
     auto recordPin = [&](int p) {
         if (p < 0 || p > 39) return;
         if (sl.pin < 0) sl.pin = p;
         else if (sl.secondPin < 0 && p != sl.pin) sl.secondPin = p;
+    };
+    auto recordVolt = [&](float v) {
+        if (sl.volts < 0.0f) sl.volts = v;
+        else if (sl.volts2 < 0.0f) sl.volts2 = v;
+    };
+    auto recordPct = [&](int pc) {
+        if (sl.pct < 0) sl.pct = pc;
+        else if (sl.pct2 < 0) sl.pct2 = pc;
     };
 
     // Host/IP extraction from raw clause
@@ -696,16 +721,16 @@ static void extractSlots(const AiWorkspace& ws, const char* rawClause, AiSlots& 
             if (aliasPin >= 0) { recordPin(aliasPin); continue; }
         }
         if (w[0] == '%' && isdigit((unsigned char)w[1])) {
-            sl.pct = atoi(w + 1); continue;
+            recordPct(atoi(w + 1)); continue;
         }
         if (wl > 1 && w[wl - 1] == '%' && isdigit((unsigned char)w[0])) {
-            sl.pct = atoi(w); continue;
+            recordPct(atoi(w)); continue;
         }
         if (strcmp(w, "yuzde") == 0 && i + 1 < ws.tokCount) {
             float v = 0;
             int tw = parseTurkishWordNum(next);
-            if (parseFloatPrefix(next, v)) { sl.pct = (int)lroundf(v); i++; continue; }
-            if (tw >= 0) { sl.pct = tw; i++; continue; }
+            if (parseFloatPrefix(next, v)) { recordPct((int)lroundf(v)); i++; continue; }
+            if (tw >= 0) { recordPct(tw); i++; continue; }
         }
 
         float val = 0.0f;
@@ -722,10 +747,11 @@ static void extractSlots(const AiWorkspace& ws, const char* rawClause, AiSlots& 
         if (!hasNum) continue;
 
         if (rest && *rest) {
-            if (strcmp(rest, "mv") == 0) { sl.volts = val / 1000.0f; continue; }
+            if (strcmp(rest, "mv") == 0) { recordVolt(val / 1000.0f); continue; }
             if (strcmp(rest, "v") == 0 || strcmp(rest, "volt") == 0 ||
-                strcmp(rest, "voltu") == 0 || strcmp(rest, "volta") == 0) {
-                sl.volts = val; continue;
+                strcmp(rest, "voltu") == 0 || strcmp(rest, "volta") == 0 ||
+                strcmp(rest, "volttan") == 0 || strcmp(rest, "voltdan") == 0) {
+                recordVolt(val); continue;
             }
             if (strcmp(rest, "khz") == 0) { sl.freqHz = (int)lroundf(val * 1000.0f); continue; }
             if (strcmp(rest, "hz") == 0) { sl.freqHz = (int)lroundf(val); continue; }
@@ -735,11 +761,23 @@ static void extractSlots(const AiWorkspace& ws, const char* rawClause, AiSlots& 
             }
         }
 
-        if (strcmp(next, "v") == 0 || strcmp(next, "volt") == 0 || strcmp(next, "voltu") == 0) {
-            sl.volts = val; i++; continue;
+        if (strcmp(next, "v") == 0 || strcmp(next, "volt") == 0 || strcmp(next, "voltu") == 0 ||
+            strcmp(next, "volta") == 0 || strcmp(next, "volttan") == 0 || strcmp(next, "voltdan") == 0) {
+            recordVolt(val); i++; continue;
         }
-        if (strcmp(next, "mv") == 0 || strcmp(next, "milivolt") == 0) {
-            sl.volts = val / 1000.0f; i++; continue;
+        if (strcmp(next, "mv") == 0 || strcmp(next, "milivolt") == 0 ||
+            strcmp(next, "milivolttan") == 0 || strcmp(next, "milivolta") == 0) {
+            recordVolt(val / 1000.0f); i++; continue;
+        }
+        if (strcmp(next, "derece") == 0 || strcmp(next, "dereceye") == 0 ||
+            strcmp(next, "deg") == 0 || strcmp(next, "degrees") == 0) {
+            sl.degrees = (int)lroundf(val); i++; continue;
+        }
+        if (strcmp(next, "dan") == 0 || strcmp(next, "den") == 0 || strcmp(next, "tan") == 0 || strcmp(next, "ten") == 0) {
+            // Handle "0 dan 3.3 volta" -> record start value as volt if small
+            if (val >= 0.0f && val <= 3.5f && (strstr(ws.norm, "volt") || strstr(ws.norm, "v "))) {
+                recordVolt(val); i++; continue;
+            }
         }
         if (strcmp(next, "hz") == 0 || strcmp(next, "hertz") == 0) {
             sl.freqHz = (int)lroundf(val); i++; continue;
@@ -944,23 +982,23 @@ static int cmdAiInfo(Shell& sh) {
     }
     size_t fsize = f.size();
     EaiHeader hdr{};
-    bool ok = (f.read((uint8_t*)&hdr, sizeof(hdr)) == sizeof(hdr) && memcmp(hdr.magic, "EAI3", 4) == 0);
+    bool ok = (f.read((uint8_t*)&hdr, sizeof(hdr)) == sizeof(hdr) && memcmp(hdr.magic, "EAI4", 4) == 0);
     f.close();
     if (!ok) {
-        sh.io()->writeLine("Eski veya gecersiz model formati (EAI3 gerekli). Yeni model.bin yukleyin.");
+        sh.io()->writeLine("Eski veya gecersiz model formati (EAI4 gerekli). Yeni model.bin yukleyin.");
         return 1;
     }
 
     uint32_t params = (uint32_t)hdr.featDim * hdr.hidden1 + hdr.hidden1 +
                       (uint32_t)hdr.hidden1 * hdr.hidden2 + hdr.hidden2 +
                       (uint32_t)hdr.hidden2 * hdr.numClasses + hdr.numClasses;
-    sh.io()->writeLine("\x1b[1;36m=== Espix-AI v0.4.3 Offline Edge Neural Engine ===\x1b[0m");
+    sh.io()->writeLine("\x1b[1;36m=== Espix-AI v0.4.4 Offline Edge Neural Engine ===\x1b[0m");
     sh.io()->printf("  Model Dosyasi : %s (%u B / %.1f KB)\r\n", AI_MODEL_PATH, (unsigned)fsize, fsize / 1024.0f);
-    sh.io()->printf("  Mimari        : %u -> %u -> %u -> %u (EAI3 INT8 Flash-Streamed)\r\n",
+    sh.io()->printf("  Mimari        : %u -> %u -> %u -> %u (EAI4 INT8 Flash-Streamed)\r\n",
                     hdr.featDim, hdr.hidden1, hdr.hidden2, hdr.numClasses);
     sh.io()->printf("  Parametre     : %lu INT8 agirlik\r\n", (unsigned long)params);
     sh.io()->printf("  Calisma RAM   : ~%.1f KB (bosta 0 B)\r\n", (float)sizeof(AiWorkspace) / 1024.0f);
-    sh.io()->printf("  Donanim Bilgi : 26 GPIO, 2 DAC, 6 ADC1, 10 Touch, /dev/* tam harita\r\n");
+    sh.io()->printf("  Donanim Bilgi : 26 GPIO, DAC+Rampa+Dalga, Servo, HC-SR04, 6 ADC1, 10 Touch\r\n");
     sh.io()->printf("  Son Pin       : GPIO %d\r\n", gLastPin);
     return 0;
 }
@@ -984,11 +1022,11 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
     }
     EaiHeader hdr{};
     if (f.read((uint8_t*)&hdr, sizeof(hdr)) != sizeof(hdr) ||
-        memcmp(hdr.magic, "EAI3", 4) != 0 ||
+        memcmp(hdr.magic, "EAI4", 4) != 0 ||
         hdr.featDim != AI_FEAT_DIM || hdr.hidden1 != AI_H1 ||
         hdr.hidden2 != AI_H2 || hdr.numClasses != AI_NUM_CLASSES) {
         f.close();
-        sh.io()->writeLine("\x1b[1;31m[AI]\x1b[0m Model surumu uyumsuz (EAI3 gerekli). Yeni model.bin yukleyin.");
+        sh.io()->writeLine("\x1b[1;31m[AI]\x1b[0m Model surumu uyumsuz (EAI4 gerekli). Yeni model.bin yukleyin.");
         return false;
     }
 
@@ -1047,7 +1085,12 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
                     off->intent = AI_PIN_LOW;
                     off->confPct = confPct;
                     off->pin = offPin;
-                    snprintf(off->cmd, sizeof(off->cmd), "pwm stop -q %d ; gpio write %d 0", offPin, offPin);
+                    off->useDac = (offPin == 25 || offPin == 26);
+                    if (off->useDac) {
+                        snprintf(off->cmd, sizeof(off->cmd), "dac %d stop ; gpio write %d 0", offPin, offPin);
+                    } else {
+                        snprintf(off->cmd, sizeof(off->cmd), "pwm stop -q %d ; gpio write %d 0", offPin, offPin);
+                    }
                     snprintf(off->desc, sizeof(off->desc), "GPIO %d otomatik kapat (LOW)", offPin);
                 }
             }
@@ -1157,12 +1200,17 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
                 if (PlanStep* st = addStep()) {
                     st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct; st->pin = pin;
                     if (v <= 0.02f) {
-                        snprintf(st->cmd, sizeof(st->cmd), "pwm stop -q %d ; gpio write %d 0", pin, pin);
+                        st->useDac = hasTrueDac;
+                        snprintf(st->cmd, sizeof(st->cmd), hasTrueDac ? "dac %d stop ; gpio write %d 0" : "pwm stop -q %d ; gpio write %d 0", pin, pin);
                         snprintf(st->desc, sizeof(st->desc), "GPIO %d -> 0.00V (LOW)", pin);
                     } else if (hasTrueDac) {
+                        int dval = (int)lroundf((v / 3.3f) * 255.0f);
+                        if (dval < 0) dval = 0; if (dval > 255) dval = 255;
+                        st->useDac = true;
+                        st->arg2 = dval;
                         snprintf(st->cmd, sizeof(st->cmd), "dac %d %.2fv", pin, v);
-                        snprintf(st->desc, sizeof(st->desc), "GPIO %d (DAC%d) -> Gercek %.2fV DC Analog (/dev/dac%d)",
-                                 pin, pinfo->dacCh, v, pinfo->dacCh);
+                        snprintf(st->desc, sizeof(st->desc), "GPIO %d (DAC%d) -> Gercek %.2fV DC Analog (val %d/255)",
+                                 pin, pinfo->dacCh, v, dval);
                     } else if (v >= 3.26f) {
                         snprintf(st->cmd, sizeof(st->cmd), "pwm stop -q %d ; gpio write %d 1", pin, pin);
                         snprintf(st->desc, sizeof(st->desc), "GPIO %d (%s) -> 3.30V (HIGH)", pin, pinfo ? pinfo->alias : "?");
@@ -1170,6 +1218,7 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
                         int duty = (int)lroundf((v / 3.3f) * 255.0f);
                         if (duty < 1) duty = 1;
                         if (duty > 254) duty = 254;
+                        st->arg1 = 5000;
                         st->arg2 = duty;
                         snprintf(st->cmd, sizeof(st->cmd), "pwm %d %d 5000", pin, duty);
                         snprintf(st->desc, sizeof(st->desc), "GPIO %d (%s) -> ~%.2fV (PWM duty %d/255 = %%%d)",
@@ -1354,15 +1403,36 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
                 int pin = strstr(ws.norm, "led") ? ESPIX_LED_PIN : resolvePin(ctxPin);
                 if (!checkOutputPinSafe(sh, pin)) { f.close(); return false; }
                 ctxPin = pin;
-                bool up = !(strstr(ws.norm, "azalt") || strstr(ws.norm, "sondur") ||
-                            strstr(ws.norm, "out") || strstr(ws.norm, "dusur"));
-                int fms = (sl.durMs >= 200 && sl.durMs <= 15000) ? sl.durMs : 1500;
+                bool useDac = (pin == 25 || pin == 26);
+                int startVal = 0, endVal = 255;
+                if (sl.volts >= 0.0f && sl.volts2 >= 0.0f) {
+                    float v1 = sl.volts > 3.3f ? 3.3f : sl.volts;
+                    float v2 = sl.volts2 > 3.3f ? 3.3f : sl.volts2;
+                    startVal = (int)lroundf((v1 / 3.3f) * 255.0f);
+                    endVal   = (int)lroundf((v2 / 3.3f) * 255.0f);
+                } else if (sl.pct >= 0 && sl.pct2 >= 0) {
+                    startVal = ((sl.pct > 100 ? 100 : sl.pct) * 255) / 100;
+                    endVal   = ((sl.pct2 > 100 ? 100 : sl.pct2) * 255) / 100;
+                } else {
+                    bool down = (strstr(ws.norm, "azalt") || strstr(ws.norm, "sondur") ||
+                                 strstr(ws.norm, "out") || strstr(ws.norm, "dusur"));
+                    if (down) { startVal = 255; endVal = 0; }
+                    else if (sl.volts >= 0.0f) {
+                        float v2 = sl.volts > 3.3f ? 3.3f : sl.volts;
+                        startVal = 0;
+                        endVal = (int)lroundf((v2 / 3.3f) * 255.0f);
+                    }
+                }
+                int fms = (sl.durMs >= 200 && sl.durMs <= 30000) ? sl.durMs : 2000;
                 if (PlanStep* st = addStep()) {
                     st->kind = STEP_FADE; st->intent = intent; st->confPct = confPct;
-                    st->pin = pin; st->fadeUp = up; st->arg1 = fms;
-                    snprintf(st->cmd, sizeof(st->cmd), "fade GPIO%d %s (%.1fs)", pin, up ? "0->255" : "255->0", fms / 1000.0f);
-                    snprintf(st->desc, sizeof(st->desc), "GPIO %d yumusak %s (%.1fs)",
-                             pin, up ? "arttir (0->3.3V)" : "azalt (3.3V->0)", fms / 1000.0f);
+                    st->pin = pin; st->useDac = useDac; st->fadeUp = (endVal >= startVal);
+                    st->arg1 = fms; st->arg2 = startVal; st->arg3 = endVal;
+                    snprintf(st->cmd, sizeof(st->cmd), "%s_ramp GPIO%d %d->%d (%.1fs)",
+                             useDac ? "dac" : "pwm", pin, startVal, endVal, fms / 1000.0f);
+                    snprintf(st->desc, sizeof(st->desc), "GPIO %d (%s) %.2fV -> %.2fV yumusak rampa (%.1fs)",
+                             pin, useDac ? "Gercek DAC" : "PWM",
+                             startVal * 3.3f / 255.0f, endVal * 3.3f / 255.0f, fms / 1000.0f);
                 }
                 break;
             }
@@ -1509,9 +1579,13 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
                             sh.io()->printf("\x1b[1;33m[Uyari]\x1b[0m DAC maks 3.3V verebilir (%.2fV -> 3.30V).\r\n", v);
                             v = 3.3f;
                         }
+                        int dval = (int)lroundf((v / 3.3f) * 255.0f);
+                        if (dval < 0) dval = 0; if (dval > 255) dval = 255;
+                        st->useDac = true;
+                        st->arg2 = dval;
                         snprintf(st->cmd, sizeof(st->cmd), "dac %d %.2fv", pin, v);
-                        snprintf(st->desc, sizeof(st->desc), "GPIO %d (DAC%d) gercek %.2fV analog DC cikis",
-                                 pin, pin == 25 ? 1 : 2, v);
+                        snprintf(st->desc, sizeof(st->desc), "GPIO %d (DAC%d) gercek %.2fV analog DC cikis (val %d/255)",
+                                 pin, pin == 25 ? 1 : 2, v, dval);
                     }
                 }
                 if (!stopDac && sl.durMs > 0) appendWaitAndOptionalAutoOff(sl.durMs, pin, !hasNext);
@@ -1573,6 +1647,80 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
                     strcpy(st->desc, "Tum /dev/ donanim aygitlarini listele");
                 }
                 break;
+            case AI_WAVE_GEN: {
+                int wtype = 0; // 0=sine, 1=triangle, 2=sawtooth, 3=square
+                if (strstr(ws.norm, "ucgen") || strstr(ws.norm, "tri")) wtype = 1;
+                else if (strstr(ws.norm, "testere") || strstr(ws.norm, "saw")) wtype = 2;
+                else if (strstr(ws.norm, "kare") || strstr(ws.norm, "square")) wtype = 3;
+                int pin = (sl.pin >= 0) ? sl.pin : ((wtype == 3) ? ctxPin : 25);
+                if (!checkOutputPinSafe(sh, pin)) { f.close(); return false; }
+                ctxPin = pin;
+                int dur = (sl.durMs >= 300 && sl.durMs <= 30000) ? sl.durMs : 3000;
+                int freq = (sl.freqHz >= 10 && sl.freqHz <= 20000) ? sl.freqHz : 1000;
+                const char* wnames[] = {"Sinus", "Ucgen", "Testere", "Kare"};
+                if (PlanStep* st = addStep()) {
+                    st->kind = STEP_WAVE; st->intent = intent; st->confPct = confPct;
+                    st->pin = pin; st->useDac = (pin == 25 || pin == 26);
+                    st->arg1 = wtype; st->arg2 = dur; st->arg3 = freq;
+                    snprintf(st->cmd, sizeof(st->cmd), "wave %s GPIO%d %.1fs", wnames[wtype], pin, dur / 1000.0f);
+                    snprintf(st->desc, sizeof(st->desc), "GPIO %d (%s) %s dalga uret (%.1fs)",
+                             pin, st->useDac ? "Gercek DAC" : "PWM", wnames[wtype], dur / 1000.0f);
+                }
+                break;
+            }
+            case AI_SERVO_SET: {
+                int pin = resolvePin(ctxPin);
+                if (!checkOutputPinSafe(sh, pin)) { f.close(); return false; }
+                ctxPin = pin;
+                int deg = (sl.degrees >= 0) ? sl.degrees : (strstr(ws.norm, "ortala") ? 90 : 90);
+                if (deg > 180) deg = 180;
+                if (PlanStep* st = addStep()) {
+                    st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct;
+                    st->pin = pin; st->arg1 = deg;
+                    snprintf(st->cmd, sizeof(st->cmd), "servo %d %d", pin, deg);
+                    snprintf(st->desc, sizeof(st->desc), "Servo GPIO %d -> %d derece (50Hz)", pin, deg);
+                }
+                break;
+            }
+            case AI_PULSE_MEASURE: {
+                bool ultrasonic = (strstr(ws.norm, "mesafe") || strstr(ws.norm, "ultrason") ||
+                                   strstr(ws.norm, "sr04") || strstr(ws.norm, "trig") || strstr(ws.norm, "distance"));
+                int trigPin = (sl.pin >= 0) ? sl.pin : 5;
+                int echoPin = (sl.secondPin >= 0) ? sl.secondPin : (ultrasonic ? 18 : trigPin);
+                if (!checkInputPinSafe(sh, echoPin)) { f.close(); return false; }
+                if (ultrasonic && !checkOutputPinSafe(sh, trigPin)) { f.close(); return false; }
+                if (PlanStep* st = addStep()) {
+                    st->kind = STEP_PULSE; st->intent = intent; st->confPct = confPct;
+                    st->pin = trigPin; st->targetPin = echoPin; st->arg1 = ultrasonic ? 1 : 0;
+                    if (ultrasonic) {
+                        snprintf(st->cmd, sizeof(st->cmd), "hc-sr04 trig=%d echo=%d", trigPin, echoPin);
+                        snprintf(st->desc, sizeof(st->desc), "HC-SR04 ultrasonik mesafe olc (TRIG=%d, ECHO=%d)", trigPin, echoPin);
+                    } else {
+                        snprintf(st->cmd, sizeof(st->cmd), "pulse_in GPIO%d", echoPin);
+                        snprintf(st->desc, sizeof(st->desc), "GPIO %d darbe genisligi (us) olc", echoPin);
+                    }
+                }
+                break;
+            }
+            case AI_PIN_MONITOR: {
+                int pin = (sl.pin >= 0) ? sl.pin : 34;
+                if (!checkInputPinSafe(sh, pin)) { f.close(); return false; }
+                ctxPin = pin;
+                int dur = (sl.durMs >= 500 && sl.durMs <= 60000) ? sl.durMs : 5000;
+                int mode = 0; // 0=ADC1, 1=Touch, 2=Digital
+                const hw::EspPinInfo* info = hw::findPin(pin);
+                if (strstr(ws.norm, "dokun") || strstr(ws.norm, "touch")) mode = 1;
+                else if (info && (info->caps & hw::PIN_CAP_ADC1)) mode = 0;
+                else mode = 2;
+                if (PlanStep* st = addStep()) {
+                    st->kind = STEP_MONITOR; st->intent = intent; st->confPct = confPct;
+                    st->pin = pin; st->arg1 = dur; st->arg2 = mode;
+                    snprintf(st->cmd, sizeof(st->cmd), "monitor GPIO%d %.1fs", pin, dur / 1000.0f);
+                    snprintf(st->desc, sizeof(st->desc), "GPIO %d canli %s izleme (%.1fs, Ctrl+C ile dur)",
+                             pin, mode == 0 ? "ADC1 mV" : (mode == 1 ? "Touch" : "dijital"), dur / 1000.0f);
+                }
+                break;
+            }
             case AI_GREET_HELP:
             default:
                 if (PlanStep* st = addStep()) {
@@ -1593,19 +1741,34 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
 static int generateMiniCScript(Shell& sh, const AiWorkspace& ws) {
     String code;
     code += "#include <stdio.h>\n";
-    code += "// Espix-AI v0.4.2 tarafindan otomatik uretildi\n\n";
+    code += "// Espix-AI v0.4.4 tarafindan otomatik uretildi\n\n";
     code += "int main() {\n";
     for (int i = 0; i < ws.stepCount; i++) {
         const PlanStep& st = ws.steps[i];
-        char line[160];
+        char line[192];
         if (st.kind == STEP_SHELL) {
-            if (st.intent == AI_LED_ON || st.intent == AI_PIN_HIGH ||
-                (st.intent == AI_PIN_VOLTAGE && strstr(st.cmd, "write") && strstr(st.cmd, " 1"))) {
+            if (st.intent == AI_SERVO_SET) {
+                snprintf(line, sizeof(line), "  servo(%d, %d);\n", st.pin, st.arg1);
+                code += line;
+            } else if (st.useDac && (st.intent == AI_PIN_VOLTAGE || st.intent == AI_DAC_SET)) {
+                if (strstr(st.cmd, "stop") || strstr(st.cmd, " 0")) {
+                    snprintf(line, sizeof(line), "  dac_stop(%d);\n  gpio_write(%d, 0);\n", st.pin, st.pin);
+                } else {
+                    snprintf(line, sizeof(line), "  dac(%d, %d); // ~%.2fV gercek analog DC\n",
+                             st.pin, st.arg2, st.arg2 * 3.3f / 255.0f);
+                }
+                code += line;
+            } else if (st.intent == AI_LED_ON || st.intent == AI_PIN_HIGH ||
+                       (st.intent == AI_PIN_VOLTAGE && strstr(st.cmd, "write") && strstr(st.cmd, " 1"))) {
                 snprintf(line, sizeof(line), "  gpio_write(%d, 1);\n", st.pin);
                 code += line;
             } else if (st.intent == AI_LED_OFF || st.intent == AI_PIN_LOW ||
                        (st.intent == AI_PIN_VOLTAGE && strstr(st.cmd, " 0"))) {
-                snprintf(line, sizeof(line), "  pwm_stop(%d);\n  gpio_write(%d, 0);\n", st.pin, st.pin);
+                if (st.pin == 25 || st.pin == 26) {
+                    snprintf(line, sizeof(line), "  dac_stop(%d);\n  gpio_write(%d, 0);\n", st.pin, st.pin);
+                } else {
+                    snprintf(line, sizeof(line), "  pwm_stop(%d);\n  gpio_write(%d, 0);\n", st.pin, st.pin);
+                }
                 code += line;
             } else if (st.intent == AI_PIN_VOLTAGE || st.intent == AI_PIN_PWM) {
                 snprintf(line, sizeof(line), "  pwm(%d, %d, %d);\n",
@@ -1613,6 +1776,9 @@ static int generateMiniCScript(Shell& sh, const AiWorkspace& ws) {
                 code += line;
             } else if (st.intent == AI_PIN_ADC) {
                 snprintf(line, sizeof(line), "  printf(\"GPIO%d = %%d mV\\n\", adc_mv(%d));\n", st.pin, st.pin);
+                code += line;
+            } else if (st.intent == AI_TOUCH_READ && st.pin >= 0) {
+                snprintf(line, sizeof(line), "  printf(\"Touch GPIO%d = %%d\\n\", touch_read(%d));\n", st.pin, st.pin);
                 code += line;
             } else if (st.intent == AI_PIN_READ) {
                 snprintf(line, sizeof(line), "  printf(\"GPIO%d = %%d\\n\", gpio_read(%d));\n", st.pin, st.pin);
@@ -1624,6 +1790,19 @@ static int generateMiniCScript(Shell& sh, const AiWorkspace& ws) {
         } else if (st.kind == STEP_WAIT) {
             snprintf(line, sizeof(line), "  sleep(%d);\n", st.arg1);
             code += line;
+        } else if (st.kind == STEP_FADE) {
+            int steps = 50;
+            int stepMs = st.arg1 / steps;
+            if (stepMs < 10) stepMs = 10;
+            int diff = st.arg3 - st.arg2;
+            snprintf(line, sizeof(line),
+                     "  for (int s = 0; s <= %d; s++) {\n    int v = %d + (s * %d) / %d;\n    %s(%d, v%s);\n    sleep(%d);\n  }\n",
+                     steps, st.arg2, diff, steps,
+                     st.useDac ? "dac" : "pwm", st.pin, st.useDac ? "" : ", 5000", stepMs);
+            code += line;
+        } else if (st.kind == STEP_TOGGLE) {
+            snprintf(line, sizeof(line), "  gpio_write(%d, 1 - gpio_read(%d));\n", st.pin, st.pin);
+            code += line;
         } else if (st.kind == STEP_BLINK) {
             snprintf(line, sizeof(line),
                      "  for (int i = 0; i < %d; i++) { gpio_write(%d, 1); sleep(%d); gpio_write(%d, 0); sleep(%d); }\n",
@@ -1633,7 +1812,9 @@ static int generateMiniCScript(Shell& sh, const AiWorkspace& ws) {
             snprintf(line, sizeof(line), "  if (gpio_read(%d) == %d) {\n", st.pin, st.expectHigh ? 1 : 0);
             code += line;
             if (st.condAct == CACT_STOP_TARGET) {
-                snprintf(line, sizeof(line), "    pwm_stop(%d); gpio_write(%d, 0);\n", st.targetPin, st.targetPin);
+                snprintf(line, sizeof(line), "    %s(%d); gpio_write(%d, 0);\n",
+                         (st.targetPin == 25 || st.targetPin == 26) ? "dac_stop" : "pwm_stop",
+                         st.targetPin, st.targetPin);
             } else if (st.condAct == CACT_LED_ON || st.condAct == CACT_HIGH_TARGET) {
                 snprintf(line, sizeof(line), "    gpio_write(%d, 1);\n", st.targetPin);
             } else if (st.condAct == CACT_LED_OFF) {
@@ -1727,7 +1908,7 @@ static int executeAiPrompt(Shell& sh, const char* prompt, bool autoYes, bool cod
     if (!buildPlan(sh, *ws, prompt)) return 1;
 
     if (ws->stepCount == 1 && ws->steps[0].kind == STEP_GREET) {
-        sh.io()->printf("\x1b[1;36m[Espix-AI v0.4.3 | %lums | %%%u]\x1b[0m Merhaba! 672K parametreli offline Edge-AI hazir.\r\n",
+        sh.io()->printf("\x1b[1;36m[Espix-AI v0.4.4 | %lums | %%%u]\x1b[0m Merhaba! 810K parametreli offline Edge-AI hazir.\r\n",
                         (unsigned long)ws->totalMs, (unsigned)ws->steps[0].confPct);
         sh.io()->writeLine("  Ornekler:");
         sh.io()->writeLine("    ai ledi 10 saniye yak sonra sondur");
@@ -1819,13 +2000,111 @@ static int executeAiPrompt(Shell& sh, const char* prompt, bool autoYes, bool cod
                 int steps = 50;
                 int slice = st.arg1 / steps;
                 if (slice < 10) slice = 10;
+                int startV = st.arg2, endV = st.arg3;
                 for (int s = 0; s <= steps; s++) {
-                    int duty = st.fadeUp ? ((s * 255) / steps) : (((steps - s) * 255) / steps);
-                    hw::pwmSet(st.pin, (uint8_t)duty, 5000);
-                    if (!interruptibleWaitMs(sh, slice)) { hw::pwmStop(st.pin); return 130; }
+                    int v = startV + ((endV - startV) * s) / steps;
+                    if (v < 0) v = 0; if (v > 255) v = 255;
+                    if (st.useDac) hw::dacSet(st.pin, (uint8_t)v);
+                    else hw::pwmSet(st.pin, (uint8_t)v, 5000);
+                    if (!interruptibleWaitMs(sh, slice)) {
+                        if (st.useDac) hw::dacStop(st.pin); else hw::pwmStop(st.pin);
+                        return 130;
+                    }
                 }
-                if (!st.fadeUp) { hw::pwmStop(st.pin); pinMode(st.pin, OUTPUT); digitalWrite(st.pin, LOW); }
-                sh.io()->printf("  -> GPIO %d fade tamamlandi.\r\n", st.pin);
+                if (endV == 0) {
+                    if (st.useDac) hw::dacStop(st.pin); else hw::pwmStop(st.pin);
+                    pinMode(st.pin, OUTPUT); digitalWrite(st.pin, LOW);
+                }
+                sh.io()->printf("  -> GPIO %d (%s) %.2fV -> %.2fV rampa tamamlandi.\r\n",
+                                st.pin, st.useDac ? "DAC" : "PWM",
+                                startV * 3.3f / 255.0f, endV * 3.3f / 255.0f);
+                break;
+            }
+
+            case STEP_WAVE: {
+                trackActivePin(st.pin);
+                uint32_t t0 = millis();
+                if (st.arg1 == 3) {
+                    // Square wave via hardware LEDC PWM
+                    hw::pwmSet(st.pin, 128, (uint32_t)st.arg3);
+                    bool ok = interruptibleWaitMs(sh, st.arg2);
+                    hw::pwmStop(st.pin);
+                    if (!ok) return 130;
+                } else {
+                    // Sine / Triangle / Sawtooth via real 8-bit DAC (or PWM)
+                    uint32_t ph = 0;
+                    while ((int)(millis() - t0) < st.arg2) {
+                        uint8_t val = 0;
+                        uint8_t idx = (uint8_t)(ph & 63);
+                        if (st.arg1 == 0) {
+                            float ang = (idx * 6.2831853f) / 64.0f;
+                            val = (uint8_t)(127.5f + 127.5f * sinf(ang));
+                        } else if (st.arg1 == 1) {
+                            val = (idx < 32) ? (uint8_t)(idx * 8) : (uint8_t)((63 - idx) * 8);
+                        } else {
+                            val = (uint8_t)(idx * 4);
+                        }
+                        if (st.useDac) hw::dacSet(st.pin, val);
+                        else hw::pwmSet(st.pin, val, 10000);
+                        ph++;
+                        if ((ph & 31) == 0) {
+                            int c = sh.rawIo()->readByte(1);
+                            if (c == 0x03 || c == -2) {
+                                if (st.useDac) hw::dacStop(st.pin); else hw::pwmStop(st.pin);
+                                sh.io()->writeLine("  \x1b[1;33m[Ctrl+C ile durduruldu]\x1b[0m");
+                                return 130;
+                            }
+                        } else {
+                            delayMicroseconds(250);
+                        }
+                    }
+                    if (st.useDac) hw::dacStop(st.pin); else hw::pwmStop(st.pin);
+                }
+                sh.io()->printf("  -> GPIO %d dalga uretimi tamamlandi.\r\n", st.pin);
+                break;
+            }
+
+            case STEP_PULSE: {
+                if (st.arg1 == 1) {
+                    // HC-SR04 Ultrasonic trigger + echo
+                    pinMode(st.pin, OUTPUT);
+                    pinMode(st.targetPin, INPUT);
+                    digitalWrite(st.pin, LOW);
+                    delayMicroseconds(2);
+                    digitalWrite(st.pin, HIGH);
+                    delayMicroseconds(10);
+                    digitalWrite(st.pin, LOW);
+                    uint32_t us = hw::pulseInUs(st.targetPin, 1, 30000);
+                    if (us == 0) {
+                        sh.io()->printf("  -> HC-SR04 (TRIG=%d, ECHO=%d): yanit yok (sensor bagli mi?)\r\n", st.pin, st.targetPin);
+                    } else {
+                        sh.io()->printf("  -> Mesafe: %.1f cm (echo=%lu us)\r\n", us / 58.0f, (unsigned long)us);
+                    }
+                } else {
+                    pinMode(st.targetPin, INPUT);
+                    uint32_t us = hw::pulseInUs(st.targetPin, 1, 50000);
+                    sh.io()->printf("  -> GPIO %d darbe suresi: %lu us\r\n", st.targetPin, (unsigned long)us);
+                }
+                break;
+            }
+
+            case STEP_MONITOR: {
+                uint32_t t0 = millis();
+                int sample = 0;
+                while ((int)(millis() - t0) < st.arg1) {
+                    sample++;
+                    if (st.arg2 == 0) {
+                        int mv = hw::adcReadMv(st.pin);
+                        sh.io()->printf("  [%2d] GPIO%d ADC1: %4d mV (%.2fV)\r\n", sample, st.pin, mv, mv / 1000.0f);
+                    } else if (st.arg2 == 1) {
+                        int tv = hw::touchReadPin(st.pin);
+                        sh.io()->printf("  [%2d] GPIO%d Touch: %d\r\n", sample, st.pin, tv);
+                    } else {
+                        int dv = digitalRead(st.pin);
+                        sh.io()->printf("  [%2d] GPIO%d Dijital: %d (%s)\r\n", sample, st.pin, dv, dv ? "HIGH" : "LOW");
+                    }
+                    if (!interruptibleWaitMs(sh, 250)) return 130;
+                }
                 break;
             }
 
@@ -1920,7 +2199,7 @@ static int runAiInteractive(Shell& sh) {
         sh.io()->writeLine("ai: etkilesimli terminal gerekli (veya: ai -y <istek>)");
         return 1;
     }
-    sh.io()->writeLine("\x1b[1;36m=== Espix-AI v0.4.3 Etkilesimli Mod (672K INT8 Offline) ===\x1b[0m");
+    sh.io()->writeLine("\x1b[1;36m=== Espix-AI v0.4.4 Etkilesimli Mod (810K INT8 Offline) ===\x1b[0m");
     sh.io()->writeLine("Cok adimli + sureli + kosullu Turkce/Ingilizce komutlar yazin:");
     sh.io()->writeLine("  'ledi 10 saniye yak sonra sondur'");
     sh.io()->writeLine("  '4. pinden 3.3v ver 3 saniye tut sonra 15. pine bagli butondan yanit gelmezse durdur'");
