@@ -5,15 +5,51 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <esp_timer.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <ctype.h>
 
 namespace hw {
 
 static constexpr int MAX_IRQ_SLOTS = 6;
 static constexpr int MAX_PWM_SLOTS = 8;
 
+// Complete ESP32-D0WD-V3 Usable Pin Table (stored in Flash RODATA, 0 B RAM)
+static const EspPinInfo kEspPins[] = {
+    { 0, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_ADC2|PIN_CAP_TOUCH|PIN_CAP_STRAP, 1, -1, "BOOT",      "BOOT butonu / T1 / strapping"},
+    { 1, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_UART,                                        -1, -1, "TX0",       "USB Seri TX0 (konsol)"},
+    { 2, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_ADC2|PIN_CAP_TOUCH|PIN_CAP_STRAP, 2, -1, "LED",       "Dahili mavi LED / T2 / strapping"},
+    { 3, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_UART,                                        -1, -1, "RX0",       "USB Seri RX0 (konsol)"},
+    { 4, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_ADC2|PIN_CAP_TOUCH,               0, -1, "D4",        "Genel GPIO / PWM / T0"},
+    { 5, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_SPI|PIN_CAP_STRAP,               -1, -1, "SS",        "VSPI CS/SS / PWM / strapping"},
+    {12, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_ADC2|PIN_CAP_TOUCH|PIN_CAP_STRAP, 5, -1, "D12",       "HSPI MISO / T5 / strapping(dikkat)"},
+    {13, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_ADC2|PIN_CAP_TOUCH,               4, -1, "D13",       "HSPI MOSI / PWM / T4"},
+    {14, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_ADC2|PIN_CAP_TOUCH,               6, -1, "D14",       "HSPI SCK / PWM / T6"},
+    {15, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_ADC2|PIN_CAP_TOUCH|PIN_CAP_STRAP, 3, -1, "D15",       "HSPI CS / PWM / T3 / strapping"},
+    {16, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_UART,                            -1, -1, "RX2",       "UART2 RX2 / genel GPIO / PWM"},
+    {17, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_UART,                            -1, -1, "TX2",       "UART2 TX2 / genel GPIO / PWM"},
+    {18, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_SPI,                             -1, -1, "SCK",       "VSPI SCK / genel GPIO / PWM"},
+    {19, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_SPI,                             -1, -1, "MISO",      "VSPI MISO / genel GPIO / PWM"},
+    {21, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_I2C,                             -1, -1, "SDA",       "Varsayilan I2C SDA / PWM"},
+    {22, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_I2C,                             -1, -1, "SCL",       "Varsayilan I2C SCL / PWM"},
+    {23, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_SPI,                             -1, -1, "MOSI",      "VSPI MOSI / genel GPIO / PWM"},
+    {25, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_ADC2|PIN_CAP_DAC,                -1,  1, "DAC1",      "Gercek 8-bit Analog DAC1 (0-3.3V)"},
+    {26, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_ADC2|PIN_CAP_DAC,                -1,  2, "DAC2",      "Gercek 8-bit Analog DAC2 (0-3.3V)"},
+    {27, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_ADC2|PIN_CAP_TOUCH,               7, -1, "D27",       "Genel GPIO / PWM / T7"},
+    {32, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_ADC1|PIN_CAP_TOUCH,               9, -1, "D32",       "ADC1 (Wi-Fi uyumlu) / PWM / T9"},
+    {33, PIN_CAP_IN|PIN_CAP_OUT|PIN_CAP_PWM|PIN_CAP_ADC1|PIN_CAP_TOUCH,               8, -1, "D33",       "ADC1 (Wi-Fi uyumlu) / PWM / T8"},
+    {34, PIN_CAP_IN|PIN_CAP_ADC1,                                                    -1, -1, "D34",       "Sadece giris / ADC1 (Wi-Fi uyumlu)"},
+    {35, PIN_CAP_IN|PIN_CAP_ADC1,                                                    -1, -1, "D35",       "Sadece giris / ADC1 (Wi-Fi uyumlu)"},
+    {36, PIN_CAP_IN|PIN_CAP_ADC1,                                                    -1, -1, "VP",        "Sadece giris / SVP / ADC1_CH0"},
+    {39, PIN_CAP_IN|PIN_CAP_ADC1,                                                    -1, -1, "VN",        "Sadece giris / SVN / ADC1_CH3"},
+};
+
+static constexpr size_t kEspPinCount = sizeof(kEspPins) / sizeof(kEspPins[0]);
+
 struct PwmSlot {
-    int8_t  pin;
-    uint8_t duty;
+    int8_t   pin;
+    uint8_t  duty;
     uint32_t freq;
 };
 
@@ -31,22 +67,155 @@ static IrqSlot sIrq[MAX_IRQ_SLOTS] = {
     {-1,0,0,nullptr},{-1,0,0,nullptr},{-1,0,0,nullptr},
     {-1,0,0,nullptr},{-1,0,0,nullptr},{-1,0,0,nullptr}
 };
+static int16_t sDacVal[2] = {-1, -1}; // index 0 -> GPIO25 (DAC1), index 1 -> GPIO26 (DAC2)
 static bool sI2cReady = false;
 
+const EspPinInfo* pinTable(size_t& outCount) {
+    outCount = kEspPinCount;
+    return kEspPins;
+}
+
+const EspPinInfo* findPin(int gpio) {
+    for (size_t i = 0; i < kEspPinCount; i++) {
+        if (kEspPins[i].gpio == gpio) return &kEspPins[i];
+    }
+    return nullptr;
+}
+
+int touchChannelToGpio(int ch) {
+    for (size_t i = 0; i < kEspPinCount; i++) {
+        if (kEspPins[i].touchCh == ch) return kEspPins[i].gpio;
+    }
+    return -1;
+}
+
+int resolvePinName(const char* raw) {
+    if (!raw || !raw[0]) return -1;
+    char w[24];
+    size_t n = 0;
+    for (; raw[n] && n + 1 < sizeof(w); n++) {
+        w[n] = (char)tolower((unsigned char)raw[n]);
+    }
+    w[n] = '\0';
+
+    // Direct aliases on ESP32 silkscreen
+    if (strcmp(w, "boot") == 0) return 0;
+    if (strcmp(w, "tx0") == 0 || strcmp(w, "tx") == 0) return 1;
+    if (strcmp(w, "led") == 0) return 2;
+    if (strcmp(w, "rx0") == 0 || strcmp(w, "rx") == 0) return 3;
+    if (strcmp(w, "ss") == 0 || strcmp(w, "cs") == 0 || strcmp(w, "vspi_ss") == 0) return 5;
+    if (strcmp(w, "rx2") == 0) return 16;
+    if (strcmp(w, "tx2") == 0) return 17;
+    if (strcmp(w, "sck") == 0 || strcmp(w, "clk") == 0 || strcmp(w, "vspi_sck") == 0) return 18;
+    if (strcmp(w, "miso") == 0 || strcmp(w, "vspi_miso") == 0) return 19;
+    if (strcmp(w, "sda") == 0 || strcmp(w, "i2c_sda") == 0) return 21;
+    if (strcmp(w, "scl") == 0 || strcmp(w, "i2c_scl") == 0) return 22;
+    if (strcmp(w, "mosi") == 0 || strcmp(w, "vspi_mosi") == 0) return 23;
+    if (strcmp(w, "dac1") == 0 || strcmp(w, "dac25") == 0) return 25;
+    if (strcmp(w, "dac2") == 0 || strcmp(w, "dac26") == 0) return 26;
+    if (strcmp(w, "vp") == 0 || strcmp(w, "svp") == 0) return 36;
+    if (strcmp(w, "vn") == 0 || strcmp(w, "svn") == 0) return 39;
+
+    // t0..t9 / touch0..touch9
+    if (w[0] == 't' && n == 2 && isdigit((unsigned char)w[1])) {
+        return touchChannelToGpio(w[1] - '0');
+    }
+    if (strncmp(w, "touch", 5) == 0 && n == 6 && isdigit((unsigned char)w[5])) {
+        return touchChannelToGpio(w[5] - '0');
+    }
+
+    // d4 / gpio4 / pin4 / adc34 / pwm4
+    const char* numPart = nullptr;
+    if (strncmp(w, "gpio", 4) == 0 && isdigit((unsigned char)w[4])) numPart = w + 4;
+    else if (strncmp(w, "pin", 3) == 0 && isdigit((unsigned char)w[3])) numPart = w + 3;
+    else if (strncmp(w, "adc", 3) == 0 && isdigit((unsigned char)w[3])) numPart = w + 3;
+    else if (strncmp(w, "pwm", 3) == 0 && isdigit((unsigned char)w[3])) numPart = w + 3;
+    else if (w[0] == 'd' && n >= 2 && isdigit((unsigned char)w[1])) numPart = w + 1;
+    else if (isdigit((unsigned char)w[0])) numPart = w;
+
+    if (numPart) {
+        int p = atoi(numPart);
+        if (findPin(p) != nullptr) return p;
+    }
+    return -1;
+}
+
+size_t formatPinout(char* out, size_t cap, int filterGpio) {
+    if (!out || cap < 32) return 0;
+    size_t pos = 0;
+    if (filterGpio >= 0) {
+        if (filterGpio >= 6 && filterGpio <= 11) {
+            return (size_t)snprintf(out, cap,
+                "GPIO%d: [ENGELLI] Dahili SPI Flash pini! Kullanilamaz.\n", filterGpio);
+        }
+        const EspPinInfo* p = findPin(filterGpio);
+        if (!p) {
+            return (size_t)snprintf(out, cap, "GPIO%d: ESP32 uzerinde mevcut degil.\n", filterGpio);
+        }
+        pos += snprintf(out + pos, cap - pos,
+            "GPIO%u (%s): %s\n"
+            "  Yetenekler: %s%s%s%s%s%s%s%s%s%s%s\n"
+            "  /dev/: /dev/gpio%u",
+            p->gpio, p->alias, p->note,
+            (p->caps & PIN_CAP_IN)    ? "IN "    : "",
+            (p->caps & PIN_CAP_OUT)   ? "OUT "   : "",
+            (p->caps & PIN_CAP_PWM)   ? "PWM "   : "",
+            (p->caps & PIN_CAP_ADC1)  ? "ADC1 "  : "",
+            (p->caps & PIN_CAP_ADC2)  ? "ADC2(WiFi-kapali) " : "",
+            (p->caps & PIN_CAP_DAC)   ? "DAC(Gercek-Analog) " : "",
+            (p->caps & PIN_CAP_TOUCH) ? "TOUCH " : "",
+            (p->caps & PIN_CAP_UART)  ? "UART "  : "",
+            (p->caps & PIN_CAP_I2C)   ? "I2C "   : "",
+            (p->caps & PIN_CAP_SPI)   ? "SPI "   : "",
+            (p->caps & PIN_CAP_STRAP) ? "STRAP " : "",
+            p->gpio);
+        if (p->caps & PIN_CAP_PWM)   pos += snprintf(out + pos, cap - pos, " /dev/pwm%u", p->gpio);
+        if (p->caps & PIN_CAP_ADC1)  pos += snprintf(out + pos, cap - pos, " /dev/adc%u", p->gpio);
+        if (p->dacCh > 0)            pos += snprintf(out + pos, cap - pos, " /dev/dac%d /dev/dac%u", p->dacCh, p->gpio);
+        if (p->touchCh >= 0)         pos += snprintf(out + pos, cap - pos, " /dev/touch%d", p->touchCh);
+        pos += snprintf(out + pos, cap - pos, "\n");
+        return pos;
+    }
+
+    pos += snprintf(out + pos, cap - pos,
+        "GPIO  ALIAS  YETENEKLER                  ACIKLAMA\n"
+        "----  -----  --------------------------  -------------------------------\n");
+    for (size_t i = 0; i < kEspPinCount && pos + 80 < cap; i++) {
+        const EspPinInfo& p = kEspPins[i];
+        char caps[32] = "";
+        if (p.caps & PIN_CAP_IN)    strcat(caps, "IN ");
+        if (p.caps & PIN_CAP_OUT)   strcat(caps, "OUT ");
+        if (p.caps & PIN_CAP_PWM)   strcat(caps, "PWM ");
+        if (p.caps & PIN_CAP_ADC1)  strcat(caps, "ADC1 ");
+        if (p.caps & PIN_CAP_DAC)   strcat(caps, "DAC ");
+        if (p.caps & PIN_CAP_TOUCH) strcat(caps, "TCH ");
+        if (p.caps & PIN_CAP_I2C)   strcat(caps, "I2C ");
+        if (p.caps & PIN_CAP_SPI)   strcat(caps, "SPI ");
+        if (p.caps & PIN_CAP_UART)  strcat(caps, "UART");
+        pos += snprintf(out + pos, cap - pos, "GPIO%-2u %-5s  %-26s  %s\n",
+                        p.gpio, p.alias, caps, p.note);
+    }
+    if (pos + 64 < cap) {
+        pos += snprintf(out + pos, cap - pos,
+            "NOT: GPIO6-11 SPI Flash (engelli). ADC1 (32-36,39) Wi-Fi acikken calisir.\n");
+    }
+    return pos;
+}
+
 bool isSafePin(int pin) {
-    if (pin < 0 || pin > 39) return false;
-    if (pin >= 6 && pin <= 11) return false; // SPI flash pins
-    return true;
+    return findPin(pin) != nullptr;
 }
 
 bool isSafeOutputPin(int pin) {
-    return isSafePin(pin) && pin <= 33;
+    const EspPinInfo* p = findPin(pin);
+    return p && (p->caps & PIN_CAP_OUT);
 }
 
 // ---------------- Hardware PWM (LEDC) ----------------
 
 bool pwmSet(int pin, uint8_t duty, uint32_t freqHz) {
     if (!isSafeOutputPin(pin)) return false;
+    if (pin == 25 || pin == 26) dacStop(pin);
     if (freqHz < 10) freqHz = 10;
     if (freqHz > 40000) freqHz = 40000;
 
@@ -104,6 +273,40 @@ bool tonePlay(int pin, uint32_t freqHz, uint32_t durationMs) {
         pwmStop(pin);
     }
     return true;
+}
+
+// ---------------- True 8-bit Analog DAC (GPIO 25 & 26) ----------------
+
+bool dacSet(int pin, uint8_t val) {
+    if (pin != 25 && pin != 26) return false;
+    pwmStop(pin);
+    dacWrite((uint8_t)pin, val);
+    sDacVal[pin == 25 ? 0 : 1] = val;
+    return true;
+}
+
+bool dacStop(int pin) {
+    if (pin != 25 && pin != 26) return false;
+    int idx = (pin == 25) ? 0 : 1;
+    if (sDacVal[idx] < 0) return false;
+    dacDisable((uint8_t)pin);
+    sDacVal[idx] = -1;
+    pinMode(pin, OUTPUT);
+    digitalWrite(pin, LOW);
+    return true;
+}
+
+int dacGet(int pin) {
+    if (pin != 25 && pin != 26) return -1;
+    return sDacVal[pin == 25 ? 0 : 1];
+}
+
+// ---------------- Capacitive Touch (T0..T9) ----------------
+
+int touchReadPin(int pin) {
+    const EspPinInfo* p = findPin(pin);
+    if (!p || p->touchCh < 0) return -1;
+    return (int)touchRead((uint8_t)pin);
 }
 
 // ---------------- Calibrated ADC ----------------
@@ -220,7 +423,7 @@ void irqReset(int pin) {
 int irqWait(int pin, uint32_t timeoutMs) {
     int idx = findIrqSlot(pin);
     if (idx < 0) return -1;
-    ulTaskNotifyTake(pdTRUE, 0); // clear stale notification
+    ulTaskNotifyTake(pdTRUE, 0);
     sIrq[idx].waiter = xTaskGetCurrentTaskHandle();
     uint32_t got = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(timeoutMs));
     sIrq[idx].waiter = nullptr;

@@ -109,20 +109,28 @@ VfsEntryType VFS::stat(const char* absPath, size_t* outSize) {
     if (isDevPath(absPath)) {
         const char* name = absPath + 5;
         if (strcmp(name, "null") == 0 || strcmp(name, "zero") == 0 ||
-            strcmp(name, "random") == 0 || strcmp(name, "led") == 0) {
+            strcmp(name, "random") == 0 || strcmp(name, "pinout") == 0 ||
+            strcmp(name, "led") == 0 || strcmp(name, "boot") == 0 ||
+            strcmp(name, "vp") == 0 || strcmp(name, "vn") == 0 ||
+            strcmp(name, "sda") == 0 || strcmp(name, "scl") == 0 ||
+            strcmp(name, "rx2") == 0 || strcmp(name, "tx2") == 0 ||
+            strcmp(name, "dac1") == 0 || strcmp(name, "dac2") == 0 ||
+            strcmp(name, "dac25") == 0 || strcmp(name, "dac26") == 0) {
             return VfsEntryType::DEVICE;
         }
         if (strncmp(name, "gpio", 4) == 0 && isdigit((unsigned char)name[4])) {
-            int pin = atoi(name + 4);
-            if (isValidGpio(pin)) return VfsEntryType::DEVICE;
+            if (hw::findPin(atoi(name + 4)) != nullptr) return VfsEntryType::DEVICE;
         }
         if (strncmp(name, "adc", 3) == 0 && isdigit((unsigned char)name[3])) {
-            int pin = atoi(name + 3);
-            if (isValidGpio(pin)) return VfsEntryType::DEVICE;
+            const hw::EspPinInfo* p = hw::findPin(atoi(name + 3));
+            if (p && (p->caps & (hw::PIN_CAP_ADC1 | hw::PIN_CAP_ADC2))) return VfsEntryType::DEVICE;
         }
         if (strncmp(name, "pwm", 3) == 0 && isdigit((unsigned char)name[3])) {
-            int pin = atoi(name + 3);
-            if (isOutputGpio(pin)) return VfsEntryType::DEVICE;
+            const hw::EspPinInfo* p = hw::findPin(atoi(name + 3));
+            if (p && (p->caps & hw::PIN_CAP_PWM)) return VfsEntryType::DEVICE;
+        }
+        if (strncmp(name, "touch", 5) == 0 && isdigit((unsigned char)name[5])) {
+            if (hw::touchChannelToGpio(atoi(name + 5)) >= 0) return VfsEntryType::DEVICE;
         }
         return VfsEntryType::NONE;
     }
@@ -289,25 +297,53 @@ int VFS::readDev(const char* absPath, uint8_t* buf, size_t maxLen) {
         esp_fill_random(buf, n);
         return (int)n;
     }
+    if (strcmp(name, "pinout") == 0) {
+        return (int)hw::formatPinout((char*)buf, maxLen, -1);
+    }
     if (strcmp(name, "led") == 0) {
-        int val = digitalRead(ESPIX_LED_PIN);
-        return snprintf((char*)buf, maxLen, "%d\n", val);
+        return snprintf((char*)buf, maxLen, "%d\n", digitalRead(ESPIX_LED_PIN));
+    }
+    if (strcmp(name, "boot") == 0) {
+        pinMode(0, INPUT_PULLUP);
+        return snprintf((char*)buf, maxLen, "%d\n", digitalRead(0));
+    }
+    if (strcmp(name, "vp") == 0) {
+        return snprintf((char*)buf, maxLen, "%d mV\n", hw::adcReadMv(36));
+    }
+    if (strcmp(name, "vn") == 0) {
+        return snprintf((char*)buf, maxLen, "%d mV\n", hw::adcReadMv(39));
+    }
+    if (strcmp(name, "sda") == 0) return snprintf((char*)buf, maxLen, "%d\n", digitalRead(21));
+    if (strcmp(name, "scl") == 0) return snprintf((char*)buf, maxLen, "%d\n", digitalRead(22));
+    if (strcmp(name, "rx2") == 0) return snprintf((char*)buf, maxLen, "%d\n", digitalRead(16));
+    if (strcmp(name, "tx2") == 0) return snprintf((char*)buf, maxLen, "%d\n", digitalRead(17));
+    if (strcmp(name, "dac1") == 0 || strcmp(name, "dac25") == 0) {
+        int v = hw::dacGet(25);
+        return snprintf((char*)buf, maxLen, "%d (%.2fV)\n", v < 0 ? 0 : v, v < 0 ? 0.0f : (v * 3.3f / 255.0f));
+    }
+    if (strcmp(name, "dac2") == 0 || strcmp(name, "dac26") == 0) {
+        int v = hw::dacGet(26);
+        return snprintf((char*)buf, maxLen, "%d (%.2fV)\n", v < 0 ? 0 : v, v < 0 ? 0.0f : (v * 3.3f / 255.0f));
+    }
+    if (strncmp(name, "touch", 5) == 0 && isdigit((unsigned char)name[5])) {
+        int pin = hw::touchChannelToGpio(atoi(name + 5));
+        if (pin < 0) return -1;
+        return snprintf((char*)buf, maxLen, "%d (GPIO%d)\n", hw::touchReadPin(pin), pin);
     }
     if (strncmp(name, "gpio", 4) == 0 && isdigit((unsigned char)name[4])) {
         int pin = atoi(name + 4);
-        if (!isValidGpio(pin)) return -1;
-        int val = digitalRead(pin);
-        return snprintf((char*)buf, maxLen, "%d\n", val);
+        if (!hw::findPin(pin)) return -1;
+        return snprintf((char*)buf, maxLen, "%d\n", digitalRead(pin));
     }
     if (strncmp(name, "adc", 3) == 0 && isdigit((unsigned char)name[3])) {
         int pin = atoi(name + 3);
-        if (!isValidGpio(pin)) return -1;
-        int val = analogRead(pin);
-        return snprintf((char*)buf, maxLen, "%d\n", val);
+        const hw::EspPinInfo* p = hw::findPin(pin);
+        if (!p) return -1;
+        return snprintf((char*)buf, maxLen, "%d mV\n", hw::adcReadMv(pin));
     }
     if (strncmp(name, "pwm", 3) == 0 && isdigit((unsigned char)name[3])) {
         int pin = atoi(name + 3);
-        if (!isOutputGpio(pin)) return -1;
+        if (!hw::isSafeOutputPin(pin)) return -1;
         int duty = hw::pwmGetDuty(pin);
         return snprintf((char*)buf, maxLen, "%d\n", duty < 0 ? 0 : duty);
     }
@@ -317,24 +353,60 @@ int VFS::readDev(const char* absPath, uint8_t* buf, size_t maxLen) {
 bool VFS::writeDev(const char* absPath, const uint8_t* data, size_t len) {
     const char* name = absPath + 5;
     if (strcmp(name, "null") == 0 || strcmp(name, "zero") == 0) return true;
+    if (len == 0) return false;
+    auto parseDacVal = [&](const uint8_t* d, size_t l) -> int {
+        char tmp[16];
+        size_t n = l < 15 ? l : 15;
+        memcpy(tmp, d, n); tmp[n] = '\0';
+        if (strchr(tmp, 'v') || strchr(tmp, 'V') || strchr(tmp, '.')) {
+            float v = strtof(tmp, nullptr);
+            if (v < 0.0f) v = 0.0f;
+            if (v > 3.3f) v = 3.3f;
+            return (int)((v / 3.3f) * 255.0f + 0.5f);
+        }
+        int val = atoi(tmp);
+        if (val < 0) val = 0;
+        if (val > 255) val = 255;
+        return val;
+    };
+    if (strcmp(name, "dac1") == 0 || strcmp(name, "dac25") == 0) {
+        return hw::dacSet(25, (uint8_t)parseDacVal(data, len));
+    }
+    if (strcmp(name, "dac2") == 0 || strcmp(name, "dac26") == 0) {
+        return hw::dacSet(26, (uint8_t)parseDacVal(data, len));
+    }
     if (strcmp(name, "led") == 0) {
-        if (len == 0) return false;
         int v = (data[0] == '1' || data[0] == 'h' || data[0] == 'H') ? HIGH : LOW;
+        hw::pwmStop(ESPIX_LED_PIN);
         pinMode(ESPIX_LED_PIN, OUTPUT);
         digitalWrite(ESPIX_LED_PIN, v);
         return true;
     }
+    int aliasPin = -1;
+    if (strcmp(name, "sda") == 0) aliasPin = 21;
+    else if (strcmp(name, "scl") == 0) aliasPin = 22;
+    else if (strcmp(name, "rx2") == 0) aliasPin = 16;
+    else if (strcmp(name, "tx2") == 0) aliasPin = 17;
+    if (aliasPin >= 0) {
+        int v = (data[0] == '1' || data[0] == 'h' || data[0] == 'H') ? HIGH : LOW;
+        hw::pwmStop(aliasPin);
+        pinMode(aliasPin, OUTPUT);
+        digitalWrite(aliasPin, v);
+        return true;
+    }
     if (strncmp(name, "gpio", 4) == 0 && isdigit((unsigned char)name[4])) {
         int pin = atoi(name + 4);
-        if (!isOutputGpio(pin) || len == 0) return false;
+        if (!hw::isSafeOutputPin(pin)) return false;
         int v = (data[0] == '1' || data[0] == 'h' || data[0] == 'H') ? HIGH : LOW;
+        hw::pwmStop(pin);
+        if (pin == 25 || pin == 26) hw::dacStop(pin);
         pinMode(pin, OUTPUT);
         digitalWrite(pin, v);
         return true;
     }
     if (strncmp(name, "pwm", 3) == 0 && isdigit((unsigned char)name[3])) {
         int pin = atoi(name + 3);
-        if (!isOutputGpio(pin) || len == 0) return false;
+        if (!hw::isSafeOutputPin(pin)) return false;
         char tmp[16];
         size_t n = len < 15 ? len : 15;
         memcpy(tmp, data, n); tmp[n] = '\0';
@@ -487,13 +559,43 @@ bool VFS::listDir(const char* absPath, std::function<void(const VfsEntry&)> cb) 
     }
 
     if (strcmp(absPath, "/dev") == 0) {
-        const char* entries[] = {"adc34", "adc35", "gpio2", "gpio4", "gpio5", "led", "null", "pwm2", "pwm4", "random", "zero"};
-        for (const char* e : entries) {
+        auto emitDev = [&](const char* nm) {
             VfsEntry ve{};
-            strncpy(ve.name, e, sizeof(ve.name) - 1);
+            strncpy(ve.name, nm, sizeof(ve.name) - 1);
             ve.type = VfsEntryType::DEVICE;
             ve.size = 0;
             cb(ve);
+        };
+        const char* fixed[] = {
+            "boot", "dac1", "dac2", "led", "null", "pinout",
+            "random", "rx2", "scl", "sda", "tx2", "vn", "vp", "zero"
+        };
+        for (const char* e : fixed) emitDev(e);
+
+        size_t pcnt = 0;
+        const hw::EspPinInfo* pins = hw::pinTable(pcnt);
+        char nm[16];
+        for (size_t i = 0; i < pcnt; i++) {
+            snprintf(nm, sizeof(nm), "gpio%u", pins[i].gpio);
+            emitDev(nm);
+        }
+        for (size_t i = 0; i < pcnt; i++) {
+            if (pins[i].caps & hw::PIN_CAP_ADC1) {
+                snprintf(nm, sizeof(nm), "adc%u", pins[i].gpio);
+                emitDev(nm);
+            }
+        }
+        emitDev("dac25");
+        emitDev("dac26");
+        for (size_t i = 0; i < pcnt; i++) {
+            if (pins[i].caps & hw::PIN_CAP_PWM) {
+                snprintf(nm, sizeof(nm), "pwm%u", pins[i].gpio);
+                emitDev(nm);
+            }
+        }
+        for (int t = 0; t <= 9; t++) {
+            snprintf(nm, sizeof(nm), "touch%d", t);
+            emitDev(nm);
         }
         return true;
     }

@@ -19,7 +19,7 @@ static const char* AI_RULES_PATH = "/etc/ai_rules.conf";
 static constexpr uint16_t AI_FEAT_DIM    = 4096;
 static constexpr uint16_t AI_H1          = 160;
 static constexpr uint16_t AI_H2          = 80;
-static constexpr uint16_t AI_NUM_CLASSES = 40;
+static constexpr uint16_t AI_NUM_CLASSES = 44;
 static constexpr int      AI_MAX_STEPS   = 12;
 
 // Must match INTENTS order in ai_train/train_espix_ai.py EXACTLY!
@@ -64,6 +64,10 @@ enum AiIntent : uint8_t {
     AI_FS_LIST,
     AI_CRON_JOBS,
     AI_GREET_HELP,
+    AI_DAC_SET,
+    AI_TOUCH_READ,
+    AI_PIN_INFO,
+    AI_DEV_LIST,
 };
 
 static const char* kIntentNames[AI_NUM_CLASSES] = {
@@ -73,7 +77,8 @@ static const char* kIntentNames[AI_NUM_CLASSES] = {
     "WAIT_UNTIL_PIN", "PWM_FADE", "STOP_ALL", "CRON_ADD", "SYS_MEM", "SYS_DISK",
     "SYS_TASKS", "SYS_INFO", "SYS_UPTIME", "SYS_DMESG", "SYS_REBOOT", "SYS_SLEEP",
     "NET_STATUS", "NET_SCAN", "NET_PING", "NET_NTP", "VNC_STATUS", "VNC_START",
-    "VNC_STOP", "FS_LIST", "CRON_JOBS", "GREET_HELP",
+    "VNC_STOP", "FS_LIST", "CRON_JOBS", "GREET_HELP", "DAC_SET", "TOUCH_READ",
+    "PIN_INFO", "DEV_LIST",
 };
 
 struct __attribute__((packed)) EaiHeader {
@@ -355,6 +360,22 @@ static void extractFeatures(AiWorkspace& ws, const char* input) {
         }
         if (strncmp(w, "pin", 3) == 0 && wl > 3 && isdigit((unsigned char)w[3])) {
             pushCanon("pin"); pushCanon("__num__"); continue;
+        }
+        if (w[0] == 'd' && wl >= 2 && wl <= 3 && isNumStr(w + 1, wl - 1)) {
+            pushCanon("pin"); pushCanon("__num__"); continue;
+        }
+        if (strcmp(w, "vp") == 0 || strcmp(w, "svp") == 0 || strcmp(w, "vn") == 0 || strcmp(w, "svn") == 0 ||
+            strcmp(w, "rx2") == 0 || strcmp(w, "tx2") == 0 || strcmp(w, "sda") == 0 || strcmp(w, "scl") == 0 ||
+            strcmp(w, "mosi") == 0 || strcmp(w, "miso") == 0 || strcmp(w, "sck") == 0) {
+            pushCanon("pin"); pushCanon(w); continue;
+        }
+        if (strcmp(w, "dac1") == 0 || strcmp(w, "dac2") == 0 ||
+            strcmp(w, "dac25") == 0 || strcmp(w, "dac26") == 0) {
+            pushCanon("dac"); pushCanon("__num__"); continue;
+        }
+        if ((w[0] == 't' && wl == 2 && isdigit((unsigned char)w[1])) ||
+            (strncmp(w, "touch", 5) == 0 && wl == 6 && isdigit((unsigned char)w[5]))) {
+            pushCanon("touch"); pushCanon("__num__"); continue;
         }
         if ((w[0] == '%' && isNumStr(w + 1, wl - 1)) ||
             (w[wl - 1] == '%' && isNumStr(w, wl - 1))) {
@@ -669,6 +690,11 @@ static void extractSlots(const AiWorkspace& ws, const char* rawClause, AiSlots& 
         if (strncmp(w, "pin", 3) == 0 && wl > 3 && isdigit((unsigned char)w[3])) {
             recordPin(atoi(w + 3)); continue;
         }
+        // Silkscreen aliases: d4, vp, vn, boot, dac1, dac2, sda, scl, rx2, tx2, mosi, miso, sck, t0..t9, touch0..touch9
+        if (!isdigit((unsigned char)w[0]) && strcmp(w, "led") != 0) {
+            int aliasPin = hw::resolvePinName(w);
+            if (aliasPin >= 0) { recordPin(aliasPin); continue; }
+        }
         if (w[0] == '%' && isdigit((unsigned char)w[1])) {
             sl.pct = atoi(w + 1); continue;
         }
@@ -918,23 +944,23 @@ static int cmdAiInfo(Shell& sh) {
     }
     size_t fsize = f.size();
     EaiHeader hdr{};
-    bool ok = (f.read((uint8_t*)&hdr, sizeof(hdr)) == sizeof(hdr) && memcmp(hdr.magic, "EAI2", 4) == 0);
+    bool ok = (f.read((uint8_t*)&hdr, sizeof(hdr)) == sizeof(hdr) && memcmp(hdr.magic, "EAI3", 4) == 0);
     f.close();
     if (!ok) {
-        sh.io()->writeLine("Eski veya gecersiz model formati (EAI2 gerekli). Yeni model.bin yukleyin.");
+        sh.io()->writeLine("Eski veya gecersiz model formati (EAI3 gerekli). Yeni model.bin yukleyin.");
         return 1;
     }
 
     uint32_t params = (uint32_t)hdr.featDim * hdr.hidden1 + hdr.hidden1 +
                       (uint32_t)hdr.hidden1 * hdr.hidden2 + hdr.hidden2 +
                       (uint32_t)hdr.hidden2 * hdr.numClasses + hdr.numClasses;
-    sh.io()->writeLine("\x1b[1;36m=== Espix-AI v0.4.2 Offline Edge Neural Engine ===\x1b[0m");
+    sh.io()->writeLine("\x1b[1;36m=== Espix-AI v0.4.3 Offline Edge Neural Engine ===\x1b[0m");
     sh.io()->printf("  Model Dosyasi : %s (%u B / %.1f KB)\r\n", AI_MODEL_PATH, (unsigned)fsize, fsize / 1024.0f);
-    sh.io()->printf("  Mimari        : %u -> %u -> %u -> %u (EAI2 INT8 Flash-Streamed)\r\n",
+    sh.io()->printf("  Mimari        : %u -> %u -> %u -> %u (EAI3 INT8 Flash-Streamed)\r\n",
                     hdr.featDim, hdr.hidden1, hdr.hidden2, hdr.numClasses);
     sh.io()->printf("  Parametre     : %lu INT8 agirlik\r\n", (unsigned long)params);
     sh.io()->printf("  Calisma RAM   : ~%.1f KB (bosta 0 B)\r\n", (float)sizeof(AiWorkspace) / 1024.0f);
-    sh.io()->printf("  Yetenekler    : Cok adimli plan, zamanlama, pin/ADC kosul, fade, --code C uretimi\r\n");
+    sh.io()->printf("  Donanim Bilgi : 26 GPIO, 2 DAC, 6 ADC1, 10 Touch, /dev/* tam harita\r\n");
     sh.io()->printf("  Son Pin       : GPIO %d\r\n", gLastPin);
     return 0;
 }
@@ -958,11 +984,11 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
     }
     EaiHeader hdr{};
     if (f.read((uint8_t*)&hdr, sizeof(hdr)) != sizeof(hdr) ||
-        memcmp(hdr.magic, "EAI2", 4) != 0 ||
+        memcmp(hdr.magic, "EAI3", 4) != 0 ||
         hdr.featDim != AI_FEAT_DIM || hdr.hidden1 != AI_H1 ||
         hdr.hidden2 != AI_H2 || hdr.numClasses != AI_NUM_CLASSES) {
         f.close();
-        sh.io()->writeLine("\x1b[1;31m[AI]\x1b[0m Model surumu uyumsuz (EAI2 gerekli). Yeni model.bin yukleyin.");
+        sh.io()->writeLine("\x1b[1;31m[AI]\x1b[0m Model surumu uyumsuz (EAI3 gerekli). Yeni model.bin yukleyin.");
         return false;
     }
 
@@ -1021,7 +1047,7 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
                     off->intent = AI_PIN_LOW;
                     off->confPct = confPct;
                     off->pin = offPin;
-                    snprintf(off->cmd, sizeof(off->cmd), "pwm stop %d ; gpio write %d 0", offPin, offPin);
+                    snprintf(off->cmd, sizeof(off->cmd), "pwm stop -q %d ; gpio write %d 0", offPin, offPin);
                     snprintf(off->desc, sizeof(off->desc), "GPIO %d otomatik kapat (LOW)", offPin);
                 }
             }
@@ -1043,7 +1069,7 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
                 ctxPin = pin;
                 if (PlanStep* st = addStep()) {
                     st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct; st->pin = pin;
-                    snprintf(st->cmd, sizeof(st->cmd), "pwm stop %d ; gpio write %d 0", pin, pin);
+                    snprintf(st->cmd, sizeof(st->cmd), "pwm stop -q %d ; gpio write %d 0", pin, pin);
                     snprintf(st->desc, sizeof(st->desc), "GPIO %d KAPAT (LOW)", pin);
                 }
                 break;
@@ -1066,11 +1092,16 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
             case AI_PIN_HIGH: {
                 int pin = resolvePin(ctxPin);
                 if (!checkOutputPinSafe(sh, pin)) { f.close(); return false; }
+                if (pin == 1 || pin == 3) {
+                    sh.io()->printf("\x1b[1;33m[Uyari]\x1b[0m GPIO %d USB UART0 seri konsol pinidir!\r\n", pin);
+                    ws.anyDangerous = true;
+                }
                 ctxPin = pin;
                 if (PlanStep* st = addStep()) {
                     st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct; st->pin = pin;
-                    snprintf(st->cmd, sizeof(st->cmd), "pwm stop %d ; gpio write %d 1", pin, pin);
-                    snprintf(st->desc, sizeof(st->desc), "GPIO %d HIGH (3.30V)", pin);
+                    snprintf(st->cmd, sizeof(st->cmd), "pwm stop -q %d ; gpio write %d 1", pin, pin);
+                    const hw::EspPinInfo* info = hw::findPin(pin);
+                    snprintf(st->desc, sizeof(st->desc), "GPIO %d (%s) HIGH (3.30V)", pin, info ? info->alias : "?");
                 }
                 if (sl.durMs > 0) appendWaitAndOptionalAutoOff(sl.durMs, pin, !hasNext);
                 break;
@@ -1081,7 +1112,7 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
                 ctxPin = pin;
                 if (PlanStep* st = addStep()) {
                     st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct; st->pin = pin;
-                    snprintf(st->cmd, sizeof(st->cmd), "pwm stop %d ; gpio write %d 0", pin, pin);
+                    snprintf(st->cmd, sizeof(st->cmd), "pwm stop -q %d ; gpio write %d 0", pin, pin);
                     snprintf(st->desc, sizeof(st->desc), "GPIO %d LOW (0V)", pin);
                 }
                 break;
@@ -1111,28 +1142,38 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
             case AI_PIN_VOLTAGE: {
                 int pin = resolvePin(ctxPin);
                 if (!checkOutputPinSafe(sh, pin)) { f.close(); return false; }
+                if (pin == 1 || pin == 3) {
+                    sh.io()->printf("\x1b[1;33m[Uyari]\x1b[0m GPIO %d USB UART0 seri konsol pinidir!\r\n", pin);
+                    ws.anyDangerous = true;
+                }
                 ctxPin = pin;
                 float v = (sl.volts >= 0.0f) ? sl.volts : 3.3f;
                 if (v > 3.3f) {
                     sh.io()->printf("\x1b[1;33m[Uyari]\x1b[0m ESP32 maks 3.3V verebilir (%.2fV -> 3.30V ile sinirlandi).\r\n", v);
                     v = 3.3f;
                 }
+                const hw::EspPinInfo* pinfo = hw::findPin(pin);
+                bool hasTrueDac = (pinfo && (pinfo->caps & hw::PIN_CAP_DAC));
                 if (PlanStep* st = addStep()) {
                     st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct; st->pin = pin;
                     if (v <= 0.02f) {
-                        snprintf(st->cmd, sizeof(st->cmd), "pwm stop %d ; gpio write %d 0", pin, pin);
+                        snprintf(st->cmd, sizeof(st->cmd), "pwm stop -q %d ; gpio write %d 0", pin, pin);
                         snprintf(st->desc, sizeof(st->desc), "GPIO %d -> 0.00V (LOW)", pin);
+                    } else if (hasTrueDac) {
+                        snprintf(st->cmd, sizeof(st->cmd), "dac %d %.2fv", pin, v);
+                        snprintf(st->desc, sizeof(st->desc), "GPIO %d (DAC%d) -> Gercek %.2fV DC Analog (/dev/dac%d)",
+                                 pin, pinfo->dacCh, v, pinfo->dacCh);
                     } else if (v >= 3.26f) {
-                        snprintf(st->cmd, sizeof(st->cmd), "pwm stop %d ; gpio write %d 1", pin, pin);
-                        snprintf(st->desc, sizeof(st->desc), "GPIO %d -> 3.30V (HIGH)", pin);
+                        snprintf(st->cmd, sizeof(st->cmd), "pwm stop -q %d ; gpio write %d 1", pin, pin);
+                        snprintf(st->desc, sizeof(st->desc), "GPIO %d (%s) -> 3.30V (HIGH)", pin, pinfo ? pinfo->alias : "?");
                     } else {
                         int duty = (int)lroundf((v / 3.3f) * 255.0f);
                         if (duty < 1) duty = 1;
                         if (duty > 254) duty = 254;
                         st->arg2 = duty;
                         snprintf(st->cmd, sizeof(st->cmd), "pwm %d %d 5000", pin, duty);
-                        snprintf(st->desc, sizeof(st->desc), "GPIO %d -> ~%.2fV (PWM duty %d/255 = %%%d)",
-                                 pin, v, duty, (duty * 100) / 255);
+                        snprintf(st->desc, sizeof(st->desc), "GPIO %d (%s) -> ~%.2fV (PWM duty %d/255 = %%%d)",
+                                 pin, pinfo ? pinfo->alias : "?", v, duty, (duty * 100) / 255);
                     }
                 }
                 if (sl.durMs > 0) appendWaitAndOptionalAutoOff(sl.durMs, pin, !hasNext);
@@ -1169,11 +1210,25 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
             case AI_PIN_ADC: {
                 int pin = (sl.pin >= 0) ? sl.pin : 34;
                 if (!checkInputPinSafe(sh, pin)) { f.close(); return false; }
+                const hw::EspPinInfo* info = hw::findPin(pin);
+                if (info && !(info->caps & hw::PIN_CAP_ADC1)) {
+                    if (info->caps & hw::PIN_CAP_ADC2) {
+                        sh.io()->printf("\x1b[1;33m[Donanim Uyari]\x1b[0m GPIO %d ADC2 pinidir, Wi-Fi acikken ADC2 okunamaz!\r\n", pin);
+                        sh.io()->writeLine("  Wi-Fi ile uyumlu ADC1 pinleri: GPIO 32, 33, 34, 35, 36 (VP), 39 (VN)");
+                        f.close();
+                        return false;
+                    } else {
+                        sh.io()->printf("\x1b[1;31m[Guvenlik]\x1b[0m GPIO %d ADC desteklemiyor! ADC1 pinleri: 32,33,34,35,36(VP),39(VN)\r\n", pin);
+                        f.close();
+                        return false;
+                    }
+                }
                 ctxPin = pin;
                 if (PlanStep* st = addStep()) {
                     st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct; st->pin = pin;
-                    snprintf(st->cmd, sizeof(st->cmd), "gpio adc %d", pin);
-                    snprintf(st->desc, sizeof(st->desc), "GPIO %d analog voltaj oku", pin);
+                    snprintf(st->cmd, sizeof(st->cmd), "gpio adc_mv %d", pin);
+                    snprintf(st->desc, sizeof(st->desc), "GPIO %d (%s) kalibreli ADC1 mV oku (/dev/adc%d)",
+                             pin, info ? info->alias : "?", pin);
                 }
                 break;
             }
@@ -1438,6 +1493,86 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
                     strcpy(st->cmd, "cron list && jobs"); strcpy(st->desc, "Cron ve arka plan gorevleri");
                 }
                 break;
+            case AI_DAC_SET: {
+                int pin = (sl.pin == 26) ? 26 : 25;
+                if (strstr(ws.norm, "dac2")) pin = 26;
+                ctxPin = pin;
+                bool stopDac = (strstr(ws.norm, "kapat") || strstr(ws.norm, "durdur") || strstr(ws.norm, "stop"));
+                if (PlanStep* st = addStep()) {
+                    st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct; st->pin = pin;
+                    if (stopDac) {
+                        snprintf(st->cmd, sizeof(st->cmd), "dac %d stop", pin);
+                        snprintf(st->desc, sizeof(st->desc), "GPIO %d (DAC%d) durdur", pin, pin == 25 ? 1 : 2);
+                    } else {
+                        float v = (sl.volts >= 0.0f) ? sl.volts : 1.65f;
+                        if (v > 3.3f) {
+                            sh.io()->printf("\x1b[1;33m[Uyari]\x1b[0m DAC maks 3.3V verebilir (%.2fV -> 3.30V).\r\n", v);
+                            v = 3.3f;
+                        }
+                        snprintf(st->cmd, sizeof(st->cmd), "dac %d %.2fv", pin, v);
+                        snprintf(st->desc, sizeof(st->desc), "GPIO %d (DAC%d) gercek %.2fV analog DC cikis",
+                                 pin, pin == 25 ? 1 : 2, v);
+                    }
+                }
+                if (!stopDac && sl.durMs > 0) appendWaitAndOptionalAutoOff(sl.durMs, pin, !hasNext);
+                break;
+            }
+            case AI_TOUCH_READ: {
+                if (PlanStep* st = addStep()) {
+                    st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct;
+                    if (sl.pin >= 0 && hw::findPin(sl.pin) && hw::findPin(sl.pin)->touchCh >= 0) {
+                        ctxPin = sl.pin;
+                        snprintf(st->cmd, sizeof(st->cmd), "tsense %d", sl.pin);
+                        snprintf(st->desc, sizeof(st->desc), "GPIO %d (T%d) kapasitif dokunma oku (/dev/touch%d)",
+                                 sl.pin, hw::findPin(sl.pin)->touchCh, hw::findPin(sl.pin)->touchCh);
+                    } else {
+                        strcpy(st->cmd, "tsense");
+                        strcpy(st->desc, "Tum kapasitif dokunmatik kanallari (T0..T9) oku");
+                    }
+                }
+                break;
+            }
+            case AI_PIN_INFO: {
+                if (PlanStep* st = addStep()) {
+                    st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct;
+                    if (sl.pin >= 0) {
+                        snprintf(st->cmd, sizeof(st->cmd), "pinout %d", sl.pin);
+                        snprintf(st->desc, sizeof(st->desc), "GPIO %d donanim yetenekleri ve /dev/ bilgisi", sl.pin);
+                    } else if (strstr(ws.norm, "adc")) {
+                        strcpy(st->cmd, "echo ADC1 Wi-Fi uyumlu: GPIO 32, 33, 34, 35, 36-VP, 39-VN");
+                        strcpy(st->desc, "Wi-Fi uyumlu ADC1 pin listesi");
+                    } else if (strstr(ws.norm, "dac")) {
+                        strcpy(st->cmd, "echo Gercek 8-bit Analog DAC: GPIO 25 /dev/dac1 ve GPIO 26 /dev/dac2");
+                        strcpy(st->desc, "Gercek Analog DAC pin listesi");
+                    } else if (strstr(ws.norm, "dokun") || strstr(ws.norm, "touch")) {
+                        strcpy(st->cmd, "tsense");
+                        strcpy(st->desc, "Kapasitif dokunmatik pinler (T0..T9)");
+                    } else if (strstr(ws.norm, "sadece giris") || strstr(ws.norm, "input")) {
+                        strcpy(st->cmd, "echo Sadece giris pinleri: GPIO 34, 35, 36-VP, 39-VN");
+                        strcpy(st->desc, "Sadece giris pin listesi");
+                    } else if (strstr(ws.norm, "yasak") || strstr(ws.norm, "flash")) {
+                        strcpy(st->cmd, "echo Yasakli SPI Flash pinleri: GPIO 6, 7, 8, 9, 10, 11");
+                        strcpy(st->desc, "Engelli SPI Flash pinleri");
+                    } else if (strstr(ws.norm, "i2c")) {
+                        strcpy(st->cmd, "echo Varsayilan I2C: SDA=GPIO21 /dev/sda, SCL=GPIO22 /dev/scl");
+                        strcpy(st->desc, "I2C pinleri");
+                    } else if (strstr(ws.norm, "spi")) {
+                        strcpy(st->cmd, "echo VSPI: MOSI=23, MISO=19, SCK=18, SS=5");
+                        strcpy(st->desc, "SPI pinleri");
+                    } else {
+                        strcpy(st->cmd, "pinout");
+                        strcpy(st->desc, "Tum ESP32 pin haritasi (/dev/pinout)");
+                    }
+                }
+                break;
+            }
+            case AI_DEV_LIST:
+                if (PlanStep* st = addStep()) {
+                    st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct;
+                    strcpy(st->cmd, "ls /dev");
+                    strcpy(st->desc, "Tum /dev/ donanim aygitlarini listele");
+                }
+                break;
             case AI_GREET_HELP:
             default:
                 if (PlanStep* st = addStep()) {
@@ -1592,7 +1727,7 @@ static int executeAiPrompt(Shell& sh, const char* prompt, bool autoYes, bool cod
     if (!buildPlan(sh, *ws, prompt)) return 1;
 
     if (ws->stepCount == 1 && ws->steps[0].kind == STEP_GREET) {
-        sh.io()->printf("\x1b[1;36m[Espix-AI v0.4.2 | %lums | %%%u]\x1b[0m Merhaba! 672K parametreli offline Edge-AI hazir.\r\n",
+        sh.io()->printf("\x1b[1;36m[Espix-AI v0.4.3 | %lums | %%%u]\x1b[0m Merhaba! 672K parametreli offline Edge-AI hazir.\r\n",
                         (unsigned long)ws->totalMs, (unsigned)ws->steps[0].confPct);
         sh.io()->writeLine("  Ornekler:");
         sh.io()->writeLine("    ai ledi 10 saniye yak sonra sondur");
@@ -1751,6 +1886,8 @@ static int executeAiPrompt(Shell& sh, const char* prompt, bool autoYes, bool cod
 
             case STEP_STOP_ALL: {
                 int stopped = 0;
+                hw::dacStop(25);
+                hw::dacStop(26);
                 for (int k = 0; k < 8; k++) {
                     if (gActiveOutPins[k] >= 0) {
                         hw::pwmStop(gActiveOutPins[k]);
@@ -1783,7 +1920,7 @@ static int runAiInteractive(Shell& sh) {
         sh.io()->writeLine("ai: etkilesimli terminal gerekli (veya: ai -y <istek>)");
         return 1;
     }
-    sh.io()->writeLine("\x1b[1;36m=== Espix-AI v0.4.2 Etkilesimli Mod (672K INT8 Offline) ===\x1b[0m");
+    sh.io()->writeLine("\x1b[1;36m=== Espix-AI v0.4.3 Etkilesimli Mod (672K INT8 Offline) ===\x1b[0m");
     sh.io()->writeLine("Cok adimli + sureli + kosullu Turkce/Ingilizce komutlar yazin:");
     sh.io()->writeLine("  'ledi 10 saniye yak sonra sondur'");
     sh.io()->writeLine("  '4. pinden 3.3v ver 3 saniye tut sonra 15. pine bagli butondan yanit gelmezse durdur'");

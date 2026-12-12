@@ -905,9 +905,10 @@ static int cmd_gpio(Shell& sh, int argc, char* argv[]) {
         sh.io()->writeLine("usage: gpio read <pin> | write <pin> <0|1> | mode <pin> <in|out|pullup> | adc <pin> | adc_mv <pin>");
         return 1;
     }
-    int pin = atoi(argv[2]);
+    int pin = hw::resolvePinName(argv[2]);
+    if (pin < 0) pin = atoi(argv[2]);
     if (!hw::isSafePin(pin)) {
-        sh.io()->printf("gpio: invalid or flash-reserved pin %d\r\n", pin);
+        sh.io()->printf("gpio: invalid or flash-reserved pin '%s'\r\n", argv[2]);
         return 1;
     }
     if (strcmp(argv[1], "read") == 0) {
@@ -917,6 +918,8 @@ static int cmd_gpio(Shell& sh, int argc, char* argv[]) {
     if (strcmp(argv[1], "write") == 0 && argc >= 4) {
         if (!hw::isSafeOutputPin(pin)) { sh.io()->writeLine("gpio: pins 34-39 are input-only"); return 1; }
         int val = atoi(argv[3]) ? HIGH : LOW;
+        hw::pwmStop(pin);
+        if (pin == 25 || pin == 26) hw::dacStop(pin);
         pinMode(pin, OUTPUT);
         digitalWrite(pin, val);
         sh.io()->printf("GPIO%d = %d\r\n", pin, val);
@@ -947,12 +950,18 @@ static int cmd_pwm(Shell& sh, int argc, char* argv[]) {
         return 1;
     }
     if (strcmp(argv[1], "stop") == 0) {
-        int pin = atoi(argv[2]);
-        if (hw::pwmStop(pin)) { sh.io()->printf("PWM stopped on GPIO%d\r\n", pin); return 0; }
-        sh.io()->printf("pwm: GPIO%d not active\r\n", pin);
-        return 1;
+        bool quiet = (argc >= 4 && strcmp(argv[2], "-q") == 0);
+        int pin = hw::resolvePinName(quiet ? argv[3] : argv[2]);
+        if (pin < 0) pin = atoi(quiet ? argv[3] : argv[2]);
+        if (hw::pwmStop(pin)) {
+            if (!quiet) sh.io()->printf("PWM stopped on GPIO%d\r\n", pin);
+            return 0;
+        }
+        if (!quiet) sh.io()->printf("pwm: GPIO%d not active\r\n", pin);
+        return quiet ? 0 : 1;
     }
-    int pin = atoi(argv[1]);
+    int pin = hw::resolvePinName(argv[1]);
+    if (pin < 0) pin = atoi(argv[1]);
     int duty = atoi(argv[2]);
     uint32_t freq = (argc >= 4) ? (uint32_t)atol(argv[3]) : 5000;
     if (duty < 0) duty = 0; if (duty > 255) duty = 255;
@@ -962,6 +971,75 @@ static int cmd_pwm(Shell& sh, int argc, char* argv[]) {
     }
     sh.io()->writeLine("pwm: failed (check pin/channels)");
     return 1;
+}
+
+static int cmd_dac(Shell& sh, int argc, char* argv[]) {
+    if (argc < 3) {
+        sh.io()->writeLine("usage: dac <25|26|dac1|dac2> <0..255 | X.Xv | stop>");
+        return 1;
+    }
+    int pin = hw::resolvePinName(argv[1]);
+    if (strcmp(argv[1], "1") == 0) pin = 25;
+    if (strcmp(argv[1], "2") == 0) pin = 26;
+    if (pin != 25 && pin != 26) {
+        sh.io()->writeLine("dac: ESP32 gercek analog DAC sadece GPIO25 (DAC1) ve GPIO26 (DAC2) pinlerindedir");
+        return 1;
+    }
+    if (strcmp(argv[2], "stop") == 0 || strcmp(argv[2], "off") == 0) {
+        hw::dacStop(pin);
+        sh.io()->printf("DAC stopped on GPIO%d\r\n", pin);
+        return 0;
+    }
+    int val = 0;
+    if (strchr(argv[2], 'v') || strchr(argv[2], 'V') || strchr(argv[2], '.')) {
+        float v = strtof(argv[2], nullptr);
+        if (v < 0.0f) v = 0.0f;
+        if (v > 3.3f) v = 3.3f;
+        val = (int)((v / 3.3f) * 255.0f + 0.5f);
+    } else {
+        val = atoi(argv[2]);
+        if (val < 0) val = 0;
+        if (val > 255) val = 255;
+    }
+    if (hw::dacSet(pin, (uint8_t)val)) {
+        sh.io()->printf("DAC GPIO%d (DAC%d): val=%d/255 (~%.2fV gercek DC analog)\r\n",
+                        pin, pin == 25 ? 1 : 2, val, val * 3.3f / 255.0f);
+        return 0;
+    }
+    return 1;
+}
+
+static int cmd_tsense(Shell& sh, int argc, char* argv[]) {
+    if (argc < 2) {
+        sh.io()->writeLine("Touch Kanallari (T0..T9):");
+        for (int ch = 0; ch <= 9; ch++) {
+            int p = hw::touchChannelToGpio(ch);
+            if (p >= 0) sh.io()->printf("  T%d (GPIO%-2d): %d\r\n", ch, p, hw::touchReadPin(p));
+        }
+        return 0;
+    }
+    int pin = hw::resolvePinName(argv[1]);
+    const hw::EspPinInfo* info = hw::findPin(pin);
+    if (!info || info->touchCh < 0) {
+        sh.io()->printf("tsense: '%s' dokunmatik (touch) pini degil (T0..T9 kullanin)\r\n", argv[1]);
+        return 1;
+    }
+    sh.io()->printf("Touch T%d (GPIO%d): %d\r\n", info->touchCh, pin, hw::touchReadPin(pin));
+    return 0;
+}
+
+static int cmd_pinout(Shell& sh, int argc, char* argv[]) {
+    int filter = -1;
+    if (argc >= 2) {
+        filter = hw::resolvePinName(argv[1]);
+        if (filter < 0 && isdigit((unsigned char)argv[1][0])) filter = atoi(argv[1]);
+    }
+    char* buf = (char*)malloc(3072);
+    if (!buf) return 1;
+    hw::formatPinout(buf, 3072, filter);
+    printNormalizedNewlines(sh.io(), String(buf));
+    free(buf);
+    return 0;
 }
 
 static int cmd_tone(Shell& sh, int argc, char* argv[]) {
@@ -1374,6 +1452,7 @@ static const CommandSpec kCommands[] = {
     {"cp",       "Copy file",                       cmd_cp},
     {"cron",     "Periodic task scheduler",         cmd_cron},
     {"curl",     "HTTP/HTTPS GET request",          cmd_curl},
+    {"dac",      "True 8-bit Analog DAC (25/26)",   cmd_dac},
     {"date",     "Show system date/time",           cmd_date},
     {"df",       "Show filesystem disk usage",      cmd_df},
     {"dmesg",    "Show kernel log ring buffer",     cmd_dmesg},
@@ -1410,6 +1489,7 @@ static const CommandSpec kCommands[] = {
     {"ntp",      "Sync system clock via NTP",       cmd_ntp},
     {"passwd",   "Change user password",            cmd_passwd},
     {"ping",     "Send ICMP echo requests",         cmd_ping},
+    {"pinout",   "Show ESP32 pin map & /dev/ info", cmd_pinout},
     {"poweroff", "Enter ESP32 deep sleep",          cmd_poweroff},
     {"ps",       "List running FreeRTOS tasks",     cmd_ps},
     {"pwd",      "Print working directory",         cmd_pwd},
@@ -1428,6 +1508,7 @@ static const CommandSpec kCommands[] = {
     {"tone",     "Play PWM buzzer tone on pin",     cmd_tone},
     {"top",      "Live task & RAM monitor",         cmd_top},
     {"touch",    "Create empty file",               cmd_touch},
+    {"tsense",   "Read capacitive touch (T0..T9)",  cmd_tsense},
     {"uname",    "System name & kernel info (-a)",  cmd_uname},
     {"unset",    "Delete environment variable",     cmd_unset},
     {"uptime",   "Show system uptime",              cmd_uptime},

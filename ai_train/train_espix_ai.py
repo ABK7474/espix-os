@@ -12,11 +12,11 @@ import time
 import random
 import numpy as np
 
-# ---------------- Model Hyperparameters (EAI2) ----------------
+# ---------------- Model Hyperparameters (EAI3) ----------------
 FEAT_DIM = 4096
 H1 = 160
 H2 = 80
-SEED = 0x45535032
+SEED = 0x45535033
 
 # Must match enum AiIntent in espix_os/ai.cpp EXACTLY!
 INTENTS = [
@@ -60,9 +60,13 @@ INTENTS = [
     "FS_LIST",         # 37
     "CRON_JOBS",       # 38
     "GREET_HELP",      # 39
+    "DAC_SET",         # 40
+    "TOUCH_READ",      # 41
+    "PIN_INFO",        # 42
+    "DEV_LIST",        # 43
 ]
 NUM_CLASSES = len(INTENTS)
-assert NUM_CLASSES == 40
+assert NUM_CLASSES == 44
 
 # ---------------- Shared Normalization & Feature Hashing ----------------
 # Must match espix_os/ai.cpp EXACTLY!
@@ -132,6 +136,22 @@ def tokenize_canonical(s: str):
             continue
         if w.startswith("pin") and len(w) > 3 and w[3].isdigit():
             toks.append("pin")
+            toks.append("__num__")
+            continue
+        if w[0] == "d" and len(w) >= 2 and len(w) <= 3 and w[1:].isdigit():
+            toks.append("pin")
+            toks.append("__num__")
+            continue
+        if w in ("vp", "svp", "vn", "svn", "rx2", "tx2", "sda", "scl", "mosi", "miso", "sck"):
+            toks.append("pin")
+            toks.append(w)
+            continue
+        if w in ("dac1", "dac2", "dac25", "dac26"):
+            toks.append("dac")
+            toks.append("__num__")
+            continue
+        if (w[0] == "t" and len(w) == 2 and w[1].isdigit()) or (w.startswith("touch") and len(w) == 6 and w[5].isdigit()):
+            toks.append("touch")
             toks.append("__num__")
             continue
         if (w.startswith("%") and is_num_str(w[1:])) or (w.endswith("%") and is_num_str(w[:-1])):
@@ -221,9 +241,12 @@ def build_dataset(rng: random.Random):
     def add(intent, phrase):
         samples.append((phrase, idx[intent]))
 
-    pins = ["2", "4", "5", "12", "13", "14", "15", "16", "17", "18", "19", "21", "22", "23", "25", "26", "27", "32", "33"]
-    in_pins = ["0", "4", "5", "12", "13", "14", "15", "18", "19", "23", "32", "33", "34", "35"]
-    adc_pins = ["32", "33", "34", "35", "36", "39"]
+    pins = ["2", "4", "5", "12", "13", "14", "15", "16", "17", "18", "19", "21", "22", "23", "25", "26", "27", "32", "33",
+            "d4", "d5", "d13", "d15", "d18", "d19", "d27", "d32", "d33", "rx2", "tx2", "sda", "scl", "mosi", "miso", "sck"]
+    in_pins = ["0", "4", "5", "12", "13", "14", "15", "18", "19", "23", "32", "33", "34", "35", "36", "39", "boot", "vp", "vn", "d15", "d34"]
+    adc_pins = ["32", "33", "34", "35", "36", "39", "vp", "vn", "d32", "d33", "d34", "d35"]
+    dac_pins = ["25", "26", "dac1", "dac2", "dac25", "dac26"]
+    touch_pins = ["t0", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "touch0", "touch3", "touch7", "4", "15", "27", "32", "33"]
     volts = ["0.5v", "1v", "1.2v", "1.5v", "1.65v", "2v", "2.5v", "2.8v", "3v", "3.0v", "3.3v",
              "1.5 volt", "3 volt", "2.5 volt", "3.3 volt", "2 volt", "1 volt", "1500mv", "2500mv", "3000mv"]
     pcts = ["%10", "%25", "%50", "%75", "%80", "%100", "20%", "50%", "75%", "yuzde 30", "yuzde 50", "yuzde 80"]
@@ -608,6 +631,50 @@ def build_dataset(rng: random.Random):
             "ornek komutlar goster", "nasil kullanilir",
         ])))
 
+        # 40: DAC_SET (True 8-bit Analog DAC on GPIO25/26!)
+        dp = rng.choice(dac_pins)
+        add("DAC_SET", jitter(rng.choice([
+            f"{pre()}{dp} {v} ver{suf()}", f"{pre()}{dp} {v} gonder{suf()}", f"{pre()}{dp} {v} yap{suf()}",
+            f"{pre()}dac {dp} {v}{suf()}", f"{pre()}gercek analog {v} ver {dp}{suf()}",
+            f"{pre()}dac cikisindan {v} ver{suf()}", f"{pre()}analog dac {dp} {v}{suf()}",
+            f"{pre()}{dp} analog voltaj {v} ayarla{suf()}", f"{pre()}dac1 den {v} cikis ver{suf()}",
+            f"{pre()}dac2 den {v} cikis ver{suf()}", f"{pre()}dac {dp} kapat{suf()}",
+            f"{pre()}dac durdur {dp}{suf()}", f"{pre()}output true analog {v} on {dp}{suf()}",
+        ])))
+
+        # 41: TOUCH_READ (Capacitive touch T0..T9!)
+        tp = rng.choice(touch_pins)
+        add("TOUCH_READ", jitter(rng.choice([
+            f"{pre()}{tp} dokunma oku{suf()}", f"{pre()}{tp} dokunmatik sensoru oku{suf()}",
+            f"{pre()}touch {tp} oku{suf()}", f"{pre()}{tp} touch degeri kac{suf()}",
+            f"{pre()}dokunmatik sensorleri oku{suf()}", f"{pre()}tum touch pinlerini oku{suf()}",
+            f"{pre()}kapasitif dokunma degeri {tp}{suf()}", f"{pre()}read touch {tp}{suf()}",
+            f"{pre()}dokunma sensoru durumu{suf()}", f"{pre()}tsense {tp}{suf()}",
+            f"{pre()}{tp} pinde dokunma var mi{suf()}",
+        ])))
+
+        # 42: PIN_INFO (ESP32 Pinout, capabilities, ADC/DAC/Touch/Input-only queries!)
+        add("PIN_INFO", jitter(rng.choice([
+            f"{pre()}esp32 pinlerini goster{suf()}", f"{pre()}pinout goster{suf()}",
+            f"{pre()}hangi pinler var{suf()}", f"{pre()}pin haritasini goster{suf()}",
+            f"{pre()}{p} pini ne ise yarar{suf()}", f"{pre()}{p} pininin ozellikleri neler{suf()}",
+            f"{pre()}{ap} hangi pin{suf()}", f"{pre()}{dp} hangi pin{suf()}",
+            f"{pre()}hangi pinler adc{suf()}", f"{pre()}hangi pinler dac{suf()}",
+            f"{pre()}hangi pinler pwm destekliyor{suf()}", f"{pre()}hangi pinler dokunmatik{suf()}",
+            f"{pre()}hangi pinler sadece giris{suf()}", f"{pre()}hangi pinler yasak{suf()}",
+            f"{pre()}i2c pinleri hangileri{suf()}", f"{pre()}spi pinleri hangileri{suf()}",
+            f"{pre()}show esp32 pinout{suf()}", f"{pre()}pin {p} info{suf()}",
+            f"{pre()}boot pini hangisi{suf()}", f"{pre()}vp vn hangi pinler{suf()}",
+        ])))
+
+        # 43: DEV_LIST (/dev/ device filesystem!)
+        add("DEV_LIST", jitter(rng.choice([
+            f"{pre()}dev klasorunde ne var{suf()}", f"{pre()}dev icindekileri goster{suf()}",
+            f"{pre()}aygitlari listele{suf()}", f"{pre()}donanim aygitlarini goster{suf()}",
+            f"{pre()}list dev devices{suf()}", f"{pre()}dev dizinini listele{suf()}",
+            f"{pre()}tum dev pinlerini goster{suf()}", f"{pre()}hangi aygitlar bagli{suf()}",
+        ])))
+
     rng.shuffle(samples)
     return samples
 
@@ -726,7 +793,7 @@ def train_model():
             val_acc = eval_acc(X_val, y_val)
             print(f"      Epoch {ep:2d}/{epochs} | loss={ep_loss/n_batches:.4f} | val_acc={val_acc*100:.2f}% | lr={lr:.5f}")
 
-    print("[3/4] Quantizing to per-row INT8 (EAI2 format)...")
+    print("[3/4] Quantizing to per-row INT8 (EAI3 format)...")
 
     def quantize_rows(mat: np.ndarray):
         max_abs = np.max(np.abs(mat), axis=1)
@@ -766,7 +833,7 @@ def train_model():
     with open(out_path, "wb") as f:
         f.write(struct.pack(
             "<4sHHHHIIIII",
-            b"EAI2",
+            b"EAI3",
             FEAT_DIM, H1, H2, NUM_CLASSES,
             SEED,
             w1_off, b1_off, w2_off, w3_off,
@@ -798,14 +865,14 @@ def train_model():
         "sondur",
         "4. pinden 3.3v ver 3 saniye tut",
         "15. pine bagli butondan yanit gelmezse durdur",
-        "3 saniye bekle",
-        "34. pin 2v ustundeyse ledi yak",
-        "15. pindeki butona basilana kadar bekle",
-        "4. pini yavasca arttir",
-        "4. pini ters cevir",
-        "her 5 saniyede rami goster",
-        "hepsini kapat",
-        "ram ne kadar kaldi",
+        "dac1 2.0v ver",
+        "t0 dokunma oku",
+        "vp voltaj olc",
+        "d4 ac",
+        "esp32 pinlerini goster",
+        "25. pin ne ise yarar",
+        "dev klasorunde ne var",
+        "boot butonu basili mi",
     ]
     print("\n=== Unseen Clause Prompts (INT8 exact) ===")
     for txt in tests:
