@@ -1223,10 +1223,16 @@ static int cmd_cron(Shell& sh, int argc, char* argv[]) {
         sh.io()->writeLine("cron: invalid job index");
         return 1;
     }
+    if (strcmp(argv[1], "clear") == 0) {
+        int n = 0;
+        while (cronSched.count() > 0 && cronSched.remove(1)) n++;
+        sh.io()->printf("cron: cleared %d job(s)\r\n", n);
+        return 0;
+    }
     if (strcmp(argv[1], "reload") == 0) { cronSched.reload(); sh.io()->writeLine("cron: reloaded /etc/crontab"); return 0; }
     if (strcmp(argv[1], "on") == 0)  { cronSched.setEnabled(true);  sh.io()->writeLine("cron: ON");  return 0; }
     if (strcmp(argv[1], "off") == 0) { cronSched.setEnabled(false); sh.io()->writeLine("cron: OFF"); return 0; }
-    sh.io()->writeLine("usage: cron [list|add <sec> <cmd...>|del <idx>|reload|on|off]");
+    sh.io()->writeLine("usage: cron [list|add <sec> <cmd...>|del <idx>|clear|reload|on|off]");
     return 1;
 }
 

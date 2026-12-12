@@ -6,7 +6,7 @@
 
 // EspixOS Identity & Version
 #define ESPIX_NAME          "EspixOS"
-#define ESPIX_VERSION       "0.4.5"
+#define ESPIX_VERSION       "0.4.6"
 #define ESPIX_ARCH          "xtensa-esp32"
 #define ESPIX_DEFAULT_HOST  "espix"
 

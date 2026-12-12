@@ -16,10 +16,10 @@
 static const char* AI_MODEL_PATH = "/lib/ai/model.bin";
 static const char* AI_RULES_PATH = "/etc/ai_rules.conf";
 
-static constexpr uint16_t AI_FEAT_DIM    = 4096;
-static constexpr uint16_t AI_H1          = 192;
-static constexpr uint16_t AI_H2          = 96;
-static constexpr uint16_t AI_NUM_CLASSES = 48;
+static constexpr uint16_t AI_FEAT_DIM    = 8192;
+static constexpr uint16_t AI_H1          = 256;
+static constexpr uint16_t AI_H2          = 128;
+static constexpr uint16_t AI_NUM_CLASSES = 56;
 static constexpr int      AI_MAX_STEPS   = 12;
 
 // Must match INTENTS order in ai_train/train_espix_ai.py EXACTLY!
@@ -72,6 +72,14 @@ enum AiIntent : uint8_t {
     AI_SERVO_SET,
     AI_PULSE_MEASURE,
     AI_PIN_MONITOR,
+    AI_FILE_CAT,
+    AI_FILE_CREATE,
+    AI_FILE_DELETE,
+    AI_CRON_CLEAR,
+    AI_PWM_BREATHE,
+    AI_I2C_READ_REG,
+    AI_WIFI_AP_MODE,
+    AI_PIN_TEST,
 };
 
 static const char* kIntentNames[AI_NUM_CLASSES] = {
@@ -83,6 +91,8 @@ static const char* kIntentNames[AI_NUM_CLASSES] = {
     "NET_STATUS", "NET_SCAN", "NET_PING", "NET_NTP", "VNC_STATUS", "VNC_START",
     "VNC_STOP", "FS_LIST", "CRON_JOBS", "GREET_HELP", "DAC_SET", "TOUCH_READ",
     "PIN_INFO", "DEV_LIST", "WAVE_GEN", "SERVO_SET", "PULSE_MEASURE", "PIN_MONITOR",
+    "FILE_CAT", "FILE_CREATE", "FILE_DELETE", "CRON_CLEAR", "PWM_BREATHE",
+    "I2C_READ_REG", "WIFI_AP_MODE", "PIN_TEST",
 };
 
 struct __attribute__((packed)) EaiHeader {
@@ -116,7 +126,9 @@ struct AiSlots {
     int   durMs;
     int   count;
     int   degrees;
+    int   hexAddr;
     char  host[48];
+    char  filePath[64];
 };
 
 enum StepKind : uint8_t {
@@ -125,9 +137,11 @@ enum StepKind : uint8_t {
     STEP_BLINK,
     STEP_TOGGLE,
     STEP_FADE,
+    STEP_BREATHE,
     STEP_WAVE,
     STEP_PULSE,
     STEP_MONITOR,
+    STEP_PIN_TEST,
     STEP_COND_PIN,
     STEP_COND_ADC,
     STEP_WAIT_PIN,
@@ -168,7 +182,7 @@ struct AiWorkspace {
     float      h1[AI_H1];
     float      h2[AI_H2];
     float      logits[AI_NUM_CLASSES];
-    uint8_t    rowBuf[AI_H1 + 4];
+    uint8_t    rowBuf[(AI_H1 / 2) + 4];
     char       norm[256];
     char       tokBuf[256];
     char*      toks[40];
@@ -558,32 +572,37 @@ static void splitClauses(const char* rawPrompt, AiWorkspace& ws) {
     pushClause(cur, (size_t)(p - cur));
 }
 
-// ---------------- Flash-Streamed INT8 Forward Pass (EAI2) ----------------
+// ---------------- Flash-Streamed Packed INT4 Forward Pass (EAI5) ----------------
 
 static bool runModelInference(File& f, const EaiHeader& hdr, const char* clause,
                               AiWorkspace& ws, uint8_t& outClass, float& outConf, uint32_t& outMs) {
     uint32_t t0 = millis();
     extractFeatures(ws, clause);
 
-    // Layer 1: b1 + sparse active rows of W1
+    // Layer 1: b1 + sparse active INT4 rows of W1 (132 B/row!)
     f.seek(hdr.b1Off);
     if (f.read((uint8_t*)ws.h1, AI_H1 * sizeof(float)) != AI_H1 * sizeof(float)) return false;
 
-    const size_t w1RowBytes = AI_H1 + 4;
+    const size_t w1Packed = AI_H1 / 2;
+    const size_t w1RowBytes = w1Packed + 4;
     for (int fi = 0; fi < ws.featCount; fi++) {
         uint32_t off = hdr.w1Off + (uint32_t)ws.feats[fi].idx * w1RowBytes;
         f.seek(off);
         if (f.read(ws.rowBuf, w1RowBytes) != w1RowBytes) return false;
         float scale = 1.0f;
-        memcpy(&scale, ws.rowBuf + AI_H1, sizeof(float));
+        memcpy(&scale, ws.rowBuf + w1Packed, sizeof(float));
         float vs = ws.feats[fi].val * scale;
-        const int8_t* w = (const int8_t*)ws.rowBuf;
-        for (int j = 0; j < AI_H1; j++) ws.h1[j] += vs * (float)w[j];
+        for (size_t k = 0; k < w1Packed; k++) {
+            uint8_t b = ws.rowBuf[k];
+            ws.h1[2 * k]     += vs * (float)((int)(b & 0x0F) - 8);
+            ws.h1[2 * k + 1] += vs * (float)((int)(b >> 4) - 8);
+        }
     }
     for (int j = 0; j < AI_H1; j++) if (ws.h1[j] < 0.0f) ws.h1[j] = 0.0f;
 
-    // Layer 2: stream W2 sequentially + b2
-    const size_t w2RowBytes = AI_H1 + 4;
+    // Layer 2: stream packed INT4 W2 sequentially + b2
+    const size_t w2Packed = AI_H1 / 2;
+    const size_t w2RowBytes = w2Packed + 4;
     f.seek(hdr.w2Off + AI_H2 * w2RowBytes);
     if (f.read((uint8_t*)ws.h2, AI_H2 * sizeof(float)) != AI_H2 * sizeof(float)) return false;
 
@@ -591,16 +610,20 @@ static bool runModelInference(File& f, const EaiHeader& hdr, const char* clause,
     for (int r = 0; r < AI_H2; r++) {
         if (f.read(ws.rowBuf, w2RowBytes) != w2RowBytes) return false;
         float scale = 1.0f;
-        memcpy(&scale, ws.rowBuf + AI_H1, sizeof(float));
-        const int8_t* w = (const int8_t*)ws.rowBuf;
+        memcpy(&scale, ws.rowBuf + w2Packed, sizeof(float));
         float acc = 0.0f;
-        for (int j = 0; j < AI_H1; j++) acc += (float)w[j] * ws.h1[j];
+        for (size_t k = 0; k < w2Packed; k++) {
+            uint8_t b = ws.rowBuf[k];
+            acc += (float)((int)(b & 0x0F) - 8) * ws.h1[2 * k]
+                 + (float)((int)(b >> 4) - 8) * ws.h1[2 * k + 1];
+        }
         float v = acc * scale + ws.h2[r];
         ws.h2[r] = (v > 0.0f) ? v : 0.0f;
     }
 
-    // Layer 3: stream W3 sequentially + b3
-    const size_t w3RowBytes = AI_H2 + 4;
+    // Layer 3: stream packed INT4 W3 sequentially + b3
+    const size_t w3Packed = AI_H2 / 2;
+    const size_t w3RowBytes = w3Packed + 4;
     f.seek(hdr.w3Off + AI_NUM_CLASSES * w3RowBytes);
     if (f.read((uint8_t*)ws.logits, AI_NUM_CLASSES * sizeof(float)) != AI_NUM_CLASSES * sizeof(float)) return false;
 
@@ -608,10 +631,13 @@ static bool runModelInference(File& f, const EaiHeader& hdr, const char* clause,
     for (int r = 0; r < AI_NUM_CLASSES; r++) {
         if (f.read(ws.rowBuf, w3RowBytes) != w3RowBytes) return false;
         float scale = 1.0f;
-        memcpy(&scale, ws.rowBuf + AI_H2, sizeof(float));
-        const int8_t* w = (const int8_t*)ws.rowBuf;
+        memcpy(&scale, ws.rowBuf + w3Packed, sizeof(float));
         float acc = 0.0f;
-        for (int j = 0; j < AI_H2; j++) acc += (float)w[j] * ws.h2[j];
+        for (size_t k = 0; k < w3Packed; k++) {
+            uint8_t b = ws.rowBuf[k];
+            acc += (float)((int)(b & 0x0F) - 8) * ws.h2[2 * k]
+                 + (float)((int)(b >> 4) - 8) * ws.h2[2 * k + 1];
+        }
         ws.logits[r] += acc * scale;
     }
 
@@ -661,7 +687,9 @@ static void extractSlots(const AiWorkspace& ws, const char* rawClause, AiSlots& 
     sl.durMs = -1;
     sl.count = -1;
     sl.degrees = -1;
+    sl.hexAddr = -1;
     sl.host[0] = '\0';
+    sl.filePath[0] = '\0';
 
     auto recordPin = [&](int p) {
         if (p < 0 || p > 39) return;
@@ -699,6 +727,13 @@ static void extractSlots(const AiWorkspace& ws, const char* rawClause, AiSlots& 
                 (dots >= 1 && hasAlpha && strlen(start) >= 4 && strchr(start, '.') != start + strlen(start) - 1)) {
                 strncpy(sl.host, start, sizeof(sl.host) - 1);
                 sl.host[sizeof(sl.host) - 1] = '\0';
+            }
+            if (start[0] == '/' || (dots == 1 && hasAlpha && strlen(start) >= 3 && !isdigit((unsigned char)start[0]))) {
+                strncpy(sl.filePath, start, sizeof(sl.filePath) - 1);
+                sl.filePath[sizeof(sl.filePath) - 1] = '\0';
+            }
+            if ((start[0] == '0' && (start[1] == 'x' || start[1] == 'X')) && isxdigit((unsigned char)start[2])) {
+                sl.hexAddr = (int)strtol(start, nullptr, 16);
             }
         }
     }
@@ -1002,23 +1037,23 @@ static int cmdAiInfo(Shell& sh) {
     }
     size_t fsize = f.size();
     EaiHeader hdr{};
-    bool ok = (f.read((uint8_t*)&hdr, sizeof(hdr)) == sizeof(hdr) && memcmp(hdr.magic, "EAI4", 4) == 0);
+    bool ok = (f.read((uint8_t*)&hdr, sizeof(hdr)) == sizeof(hdr) && memcmp(hdr.magic, "EAI5", 4) == 0);
     f.close();
     if (!ok) {
-        sh.io()->writeLine("Eski veya gecersiz model formati (EAI4 gerekli). Yeni model.bin yukleyin.");
+        sh.io()->writeLine("Eski veya gecersiz model formati (EAI5 gerekli). Yeni model.bin yukleyin.");
         return 1;
     }
 
     uint32_t params = (uint32_t)hdr.featDim * hdr.hidden1 + hdr.hidden1 +
                       (uint32_t)hdr.hidden1 * hdr.hidden2 + hdr.hidden2 +
                       (uint32_t)hdr.hidden2 * hdr.numClasses + hdr.numClasses;
-    sh.io()->writeLine("\x1b[1;36m=== Espix-AI v0.4.4 Offline Edge Neural Engine ===\x1b[0m");
+    sh.io()->writeLine("\x1b[1;36m=== Espix-AI v0.4.6 Offline Edge Neural Engine ===\x1b[0m");
     sh.io()->printf("  Model Dosyasi : %s (%u B / %.1f KB)\r\n", AI_MODEL_PATH, (unsigned)fsize, fsize / 1024.0f);
-    sh.io()->printf("  Mimari        : %u -> %u -> %u -> %u (EAI4 INT8 Flash-Streamed)\r\n",
+    sh.io()->printf("  Mimari        : %u -> %u -> %u -> %u (EAI5 Packed 4-bit INT4)\r\n",
                     hdr.featDim, hdr.hidden1, hdr.hidden2, hdr.numClasses);
-    sh.io()->printf("  Parametre     : %lu INT8 agirlik\r\n", (unsigned long)params);
+    sh.io()->printf("  Parametre     : %lu INT4 agirlik (~%.2fM)\r\n", (unsigned long)params, params / 1000000.0f);
     sh.io()->printf("  Calisma RAM   : ~%.1f KB (bosta 0 B)\r\n", (float)sizeof(AiWorkspace) / 1024.0f);
-    sh.io()->printf("  Donanim Bilgi : 26 GPIO, DAC+Rampa+Dalga, Servo, HC-SR04, 6 ADC1, 10 Touch\r\n");
+    sh.io()->printf("  Yetenekler    : 56 niyet, 140K ornek, DAC/Rampa/Dalga/Nefes/Servo/I2C/Dosya\r\n");
     sh.io()->printf("  Son Pin       : GPIO %d\r\n", gLastPin);
     return 0;
 }
@@ -1042,11 +1077,11 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
     }
     EaiHeader hdr{};
     if (f.read((uint8_t*)&hdr, sizeof(hdr)) != sizeof(hdr) ||
-        memcmp(hdr.magic, "EAI4", 4) != 0 ||
+        memcmp(hdr.magic, "EAI5", 4) != 0 ||
         hdr.featDim != AI_FEAT_DIM || hdr.hidden1 != AI_H1 ||
         hdr.hidden2 != AI_H2 || hdr.numClasses != AI_NUM_CLASSES) {
         f.close();
-        sh.io()->writeLine("\x1b[1;31m[AI]\x1b[0m Model surumu uyumsuz (EAI4 gerekli). Yeni model.bin yukleyin.");
+        sh.io()->writeLine("\x1b[1;31m[AI]\x1b[0m Model surumu uyumsuz (EAI5 gerekli). Yeni model.bin yukleyin.");
         return false;
     }
 
@@ -1783,6 +1818,88 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
                 }
                 break;
             }
+            case AI_FILE_CAT: {
+                const char* fp = sl.filePath[0] ? sl.filePath : "/etc/motd";
+                if (PlanStep* st = addStep()) {
+                    st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct;
+                    snprintf(st->cmd, sizeof(st->cmd), "cat %s", fp);
+                    snprintf(st->desc, sizeof(st->desc), "Dosyayi oku: %s", fp);
+                }
+                break;
+            }
+            case AI_FILE_CREATE: {
+                const char* fp = sl.filePath[0] ? sl.filePath : "/root/yeni.txt";
+                if (PlanStep* st = addStep()) {
+                    st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct;
+                    snprintf(st->cmd, sizeof(st->cmd), "touch %s", fp);
+                    snprintf(st->desc, sizeof(st->desc), "Dosya olustur: %s", fp);
+                }
+                break;
+            }
+            case AI_FILE_DELETE: {
+                const char* fp = sl.filePath[0] ? sl.filePath : "";
+                if (!fp[0]) {
+                    sh.io()->writeLine("  Silinecek dosya adini belirtin (ornek: test.txt dosyasini sil)");
+                    f.close(); return false;
+                }
+                ws.anyDangerous = true;
+                if (PlanStep* st = addStep()) {
+                    st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct; st->dangerous = true;
+                    snprintf(st->cmd, sizeof(st->cmd), "rm %s", fp);
+                    snprintf(st->desc, sizeof(st->desc), "Dosyayi sil: %s", fp);
+                }
+                break;
+            }
+            case AI_CRON_CLEAR:
+                if (PlanStep* st = addStep()) {
+                    st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct;
+                    strcpy(st->cmd, "cron clear");
+                    strcpy(st->desc, "Tum zamanlanmis cron gorevlerini temizle");
+                }
+                break;
+            case AI_PWM_BREATHE: {
+                bool mentionsLed = (strstr(ws.norm, "led") || strstr(ws.norm, "isik"));
+                int pin = mentionsLed ? ESPIX_LED_PIN : resolvePin(ctxPin);
+                if (!checkOutputPinSafe(sh, pin)) { f.close(); return false; }
+                ctxPin = pin;
+                int dur = (sl.durMs >= 1000 && sl.durMs <= 30000) ? sl.durMs : 5000;
+                if (PlanStep* st = addStep()) {
+                    st->kind = STEP_BREATHE; st->intent = intent; st->confPct = confPct;
+                    st->pin = pin; st->useDac = (pin == 25 || pin == 26); st->arg1 = dur;
+                    snprintf(st->cmd, sizeof(st->cmd), "breathe GPIO%d %.1fs", pin, dur / 1000.0f);
+                    snprintf(st->desc, sizeof(st->desc), "GPIO %d (%s) nefes alma efekti (%.1fs)",
+                             pin, st->useDac ? "Gercek DAC" : "PWM", dur / 1000.0f);
+                }
+                break;
+            }
+            case AI_I2C_READ_REG: {
+                int addr = (sl.hexAddr > 0 && sl.hexAddr < 128) ? sl.hexAddr : 0x68;
+                if (PlanStep* st = addStep()) {
+                    st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct;
+                    snprintf(st->cmd, sizeof(st->cmd), "i2c read 0x%02X 0x00 4", addr);
+                    snprintf(st->desc, sizeof(st->desc), "I2C cihaz 0x%02X register 0x00 oku", addr);
+                }
+                break;
+            }
+            case AI_WIFI_AP_MODE:
+                ws.anyDangerous = true;
+                if (PlanStep* st = addStep()) {
+                    st->kind = STEP_SHELL; st->intent = intent; st->confPct = confPct; st->dangerous = true;
+                    strcpy(st->cmd, "wifi ap EspixOS espix1234");
+                    strcpy(st->desc, "ESP32 Wi-Fi Hotspot (AP) moduna gec");
+                }
+                break;
+            case AI_PIN_TEST: {
+                int pin = resolvePin(ctxPin);
+                if (!checkInputPinSafe(sh, pin)) { f.close(); return false; }
+                ctxPin = pin;
+                if (PlanStep* st = addStep()) {
+                    st->kind = STEP_PIN_TEST; st->intent = intent; st->confPct = confPct; st->pin = pin;
+                    snprintf(st->cmd, sizeof(st->cmd), "selftest GPIO%d", pin);
+                    snprintf(st->desc, sizeof(st->desc), "GPIO %d donanim tanilama testi", pin);
+                }
+                break;
+            }
             case AI_GREET_HELP:
             default:
                 if (PlanStep* st = addStep()) {
@@ -1803,7 +1920,7 @@ static bool buildPlan(Shell& sh, AiWorkspace& ws, const char* fullPrompt) {
 static int generateMiniCScript(Shell& sh, const AiWorkspace& ws) {
     String code;
     code += "#include <stdio.h>\n";
-    code += "// Espix-AI v0.4.4 tarafindan otomatik uretildi\n\n";
+    code += "// Espix-AI v0.4.6 tarafindan otomatik uretildi\n\n";
     code += "int main() {\n";
     for (int i = 0; i < ws.stepCount; i++) {
         const PlanStep& st = ws.steps[i];
@@ -1970,7 +2087,7 @@ static int executeAiPrompt(Shell& sh, const char* prompt, bool autoYes, bool cod
     if (!buildPlan(sh, *ws, prompt)) return 1;
 
     if (ws->stepCount == 1 && ws->steps[0].kind == STEP_GREET) {
-        sh.io()->printf("\x1b[1;36m[Espix-AI v0.4.4 | %lums | %%%u]\x1b[0m Merhaba! 810K parametreli offline Edge-AI hazir.\r\n",
+        sh.io()->printf("\x1b[1;36m[Espix-AI v0.4.6 | %lums | %%%u]\x1b[0m Merhaba! 2.14M parametreli offline Edge-AI hazir.\r\n",
                         (unsigned long)ws->totalMs, (unsigned)ws->steps[0].confPct);
         sh.io()->writeLine("  Ornekler:");
         sh.io()->writeLine("    ai ledi 10 saniye yak sonra sondur");
@@ -2091,6 +2208,55 @@ static int executeAiPrompt(Shell& sh, const char* prompt, bool autoYes, bool cod
                 sh.io()->printf("  -> GPIO %d (%s) %.2fV -> %.2fV rampa tamamlandi.\r\n",
                                 st.pin, st.useDac ? "DAC" : "PWM",
                                 startV * 3.3f / 255.0f, endV * 3.3f / 255.0f);
+                break;
+            }
+
+            case STEP_BREATHE: {
+                trackActivePin(st.pin);
+                uint32_t t0 = millis();
+                int ph = 0;
+                while ((int)(millis() - t0) < st.arg1) {
+                    float ang = (ph * 6.2831853f) / 64.0f;
+                    uint8_t val = (uint8_t)(127.5f - 127.5f * cosf(ang));
+                    if (st.useDac) hw::dacSet(st.pin, val);
+                    else hw::pwmSet(st.pin, val, 5000);
+                    ph = (ph + 1) & 63;
+                    if (!interruptibleWaitMs(sh, 28)) {
+                        if (st.useDac) hw::dacStop(st.pin); else hw::pwmStop(st.pin);
+                        return 130;
+                    }
+                }
+                if (st.useDac) hw::dacStop(st.pin); else hw::pwmStop(st.pin);
+                pinMode(st.pin, OUTPUT); digitalWrite(st.pin, LOW);
+                sh.io()->printf("  -> GPIO %d nefes alma efekti tamamlandi.\r\n", st.pin);
+                break;
+            }
+
+            case STEP_PIN_TEST: {
+                const hw::EspPinInfo* info = hw::findPin(st.pin);
+                if (!info) { sh.io()->printf("  GPIO %d gecersiz.\r\n", st.pin); break; }
+                sh.io()->printf("  [Test] GPIO %u (%s) — %s\r\n", info->gpio, info->alias, info->note);
+                if (info->caps & hw::PIN_CAP_ADC1) {
+                    int mv = hw::adcReadMv(st.pin);
+                    sh.io()->printf("    ADC1: %d mV (%.2fV)\r\n", mv, mv / 1000.0f);
+                }
+                if (info->touchCh >= 0) {
+                    sh.io()->printf("    Touch T%d: %d\r\n", info->touchCh, hw::touchReadPin(st.pin));
+                }
+                if ((info->caps & hw::PIN_CAP_OUT) && st.pin != 1 && st.pin != 3) {
+                    if (info->caps & hw::PIN_CAP_DAC) {
+                        sh.io()->writeLine("    DAC test: 0V -> 1.65V -> 3.30V -> 0V...");
+                        hw::dacSet(st.pin, 128); vTaskDelay(pdMS_TO_TICKS(300));
+                        hw::dacSet(st.pin, 255); vTaskDelay(pdMS_TO_TICKS(300));
+                        hw::dacStop(st.pin);
+                    } else {
+                        sh.io()->writeLine("    Dijital test: HIGH -> LOW...");
+                        pinMode(st.pin, OUTPUT);
+                        digitalWrite(st.pin, HIGH); vTaskDelay(pdMS_TO_TICKS(250));
+                        digitalWrite(st.pin, LOW);
+                    }
+                }
+                sh.io()->printf("  -> GPIO %d testi tamamlandi.\r\n", st.pin);
                 break;
             }
 
@@ -2278,7 +2444,7 @@ static int runAiInteractive(Shell& sh) {
         sh.io()->writeLine("ai: etkilesimli terminal gerekli (veya: ai -y <istek>)");
         return 1;
     }
-    sh.io()->writeLine("\x1b[1;36m=== Espix-AI v0.4.4 Etkilesimli Mod (810K INT8 Offline) ===\x1b[0m");
+    sh.io()->writeLine("\x1b[1;36m=== Espix-AI v0.4.6 Etkilesimli Mod (2.14M INT4 Offline) ===\x1b[0m");
     sh.io()->writeLine("Cok adimli + sureli + kosullu Turkce/Ingilizce komutlar yazin:");
     sh.io()->writeLine("  'ledi 10 saniye yak sonra sondur'");
     sh.io()->writeLine("  '4. pinden 3.3v ver 3 saniye tut sonra 15. pine bagli butondan yanit gelmezse durdur'");
